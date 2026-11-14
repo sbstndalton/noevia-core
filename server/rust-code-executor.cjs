@@ -29,6 +29,14 @@ const REFUSED = 'Code tasks run in the native executor on this server.';
 /** Whether the Rust front owns Code tasks (NOEVIA_CODE_EXECUTOR=rust). */
 function frontOwnsCode(env = process.env) { return env.NOEVIA_CODE_EXECUTOR === 'rust'; }
 
+/**
+ * Whether the Rust front owns the Code engine relay too (council p6): Code tasks are the front's and
+ * NOEVIA_RUST_CODE_RELAY is exactly '1', the front's own switch (noevia-rs code_machine.rs). Then the front
+ * listens on CODE_ENGINE_RELAY_PORT and this process must not: index.cjs starts its relay with `listen: false`
+ * (a URL and no listener; this process starts no Code task, so it never opens a lease). One port, one owner.
+ */
+function frontOwnsRelay(env = process.env) { return frontOwnsCode(env) && env.NOEVIA_RUST_CODE_RELAY === '1'; }
+
 /** The role engine's endpoint, without the provider record itself (only its JSON-schema capability). */
 function roleFacts(endpoint) {
   if (!endpoint) return null;
@@ -68,4 +76,4 @@ function createCodeEngineBridge({ secret, json, readJson, asUser, getProject, en
   };
 }
 
-module.exports = { PATH, REFUSED, frontOwnsCode, createCodeEngineBridge };
+module.exports = { PATH, REFUSED, frontOwnsCode, frontOwnsRelay, createCodeEngineBridge };

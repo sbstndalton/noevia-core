@@ -7,7 +7,8 @@ const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
-const { PATH, REFUSED, frontOwnsCode, createCodeEngineBridge } = require('./rust-code-executor.cjs');
+const { PATH, REFUSED, frontOwnsCode, frontOwnsRelay, createCodeEngineBridge } = require('./rust-code-executor.cjs');
+const { startEngineRelayFromEnv } = require('./code-machine.cjs');
 const { createTaskFactsBridge, PATH: FACTS_PATH } = require('./rust-task-facts.cjs');
 const { createCodeService } = require('./code-service.cjs');
 const { createJobs } = require('./jobs.cjs');
@@ -21,6 +22,29 @@ test('only NOEVIA_CODE_EXECUTOR=rust hands Code tasks to the front', () => {
   assert.equal(frontOwnsCode({ NOEVIA_CODE_EXECUTOR: 'node' }), false);
   assert.equal(frontOwnsCode({ NOEVIA_CODE_EXECUTOR: 'Rust' }), false);
   assert.equal(frontOwnsCode({ NOEVIA_CODE_EXECUTOR: 'rust' }), true);
+});
+
+test('the relay port is the front\'s only with both switches exactly on (council p6)', () => {
+  assert.equal(frontOwnsRelay({}), false);
+  assert.equal(frontOwnsRelay({ NOEVIA_RUST_CODE_RELAY: '1' }), false);
+  assert.equal(frontOwnsRelay({ NOEVIA_CODE_EXECUTOR: 'rust' }), false);
+  assert.equal(frontOwnsRelay({ NOEVIA_CODE_EXECUTOR: 'rust', NOEVIA_RUST_CODE_RELAY: 'true' }), false);
+  assert.equal(frontOwnsRelay({ NOEVIA_CODE_EXECUTOR: 'rust', NOEVIA_RUST_CODE_RELAY: ' 1' }), false);
+  assert.equal(frontOwnsRelay({ NOEVIA_CODE_EXECUTOR: 'node', NOEVIA_RUST_CODE_RELAY: '1' }), false);
+  assert.equal(frontOwnsRelay({ NOEVIA_CODE_EXECUTOR: 'rust', NOEVIA_RUST_CODE_RELAY: '1' }), true);
+});
+
+test('with the front owning the relay this process keeps its URL and binds nothing', async () => {
+  // A free port (0 is not a relay port, so the relay would be off without a listener for another reason).
+  const free = await new Promise((resolve) => { const s = http.createServer(); s.listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(port)); }); });
+  const env = { CODE_ENGINE_RELAY_PORT: String(free), CODE_ENGINE_RELAY_BIND: '127.0.0.1', CODE_EGRESS_HOST: 'egress' };
+  const owned = startEngineRelayFromEnv(env, { chatMachines: null, target: () => null, listen: !frontOwnsRelay({ ...env, NOEVIA_CODE_EXECUTOR: 'rust', NOEVIA_RUST_CODE_RELAY: '1' }) });
+  assert.equal(owned.server, null);
+  assert.equal(owned.url, `http://egress:${free}/v1`);
+  // Nothing listens on the port: a connection is refused.
+  await assert.rejects(fetch(`http://127.0.0.1:${free}/v1/models`, { signal: AbortSignal.timeout(2000) }));
+  const index = fs.readFileSync(path.join(__dirname, 'index.cjs'), 'utf8');
+  assert.match(index, /listen: !require\('\.\/rust-code-executor\.cjs'\)\.frontOwnsRelay\(process\.env\),/);
 });
 
 async function serve(handle) {
