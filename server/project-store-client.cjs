@@ -382,6 +382,14 @@ function createClient({ port, token, fetchImpl = globalThis.fetch, timeoutMs = T
     async mcpCall(payload, { signal = null } = {}) {
       return call('mcp/call', payload, MCP_CALL_WAIT_MS, signal);
     },
+    /** council p18-4: the toolbox and skill pickers in the front (tool_select.rs, `POST /v1/mcp/tool-select` and
+     *  `/v1/mcp/skill-select`): `{ status, body }`; 404 means the front does not pick (rust-tool-select.cjs). */
+    async toolSelect(payload) {
+      return call('mcp/tool-select', payload, require('./rust-tool-select.cjs').TOOL_SELECT_WAIT_MS);
+    },
+    async skillSelect(payload) {
+      return call('mcp/skill-select', payload, require('./rust-tool-select.cjs').TOOL_SELECT_WAIT_MS);
+    },
     async mcpDiscovery({ force = false, generation = null, incarnation = null } = {}) {
       const { status, body } = await call('mcp/discovery', { ...(typeof incarnation === 'string' ? { incarnation } : {}), ...(force ? { force: true } : {}), ...(Number.isSafeInteger(generation) ? { generation } : {}) }, MCP_DISCOVERY_WAIT_MS);
       if (status === 200 && body && (body.unchanged === true || (body.version === 1 && Array.isArray(body.servers) && Array.isArray(body.offers) && Array.isArray(body.boxes)))) return body;

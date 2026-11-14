@@ -494,12 +494,14 @@ const automaticToolsReady = require('./tools-mode.cjs').createAutomaticToolsRead
 // Account-level connectors are not a project choice: they join every chat of an account that
 // connected them, and never appear in a project's toolbox picker.
 // Skill auto-loading shares the router's switch and embedding model (chat-skill-routing.cjs).
-const chatSkillRouter = require('./chat-skill-routing.cjs').createChatSkillRouter({ enabled: () => features.enabled('toolRouter'), embed: (texts, opts) => rag.embed(texts, opts), embedIdentity: () => rag.embeddingIdentity() });
+// council p18-4: with NOEVIA_RUST_TOOL_SELECT=1 both pickers ask the Rust front first (rust-tool-select.cjs); unset, unchanged.
+const { withFrontToolSelect, withFrontSkillSelect } = require('./rust-tool-select.cjs');
+const chatSkillRouter = withFrontSkillSelect(require('./chat-skill-routing.cjs').createChatSkillRouter({ enabled: () => features.enabled('toolRouter'), embed: (texts, opts) => rag.embed(texts, opts), embedIdentity: () => rag.embeddingIdentity() }), { client: PROJECT_STORE });
 // Roadmap E: narrows each message's toolboxes to the matching ones when features.toolRouter is on.
-const chatToolRouter = require('./chat-tool-routing.cjs').createChatToolRouter({
+const chatToolRouter = withFrontToolSelect(require('./chat-tool-routing.cjs').createChatToolRouter({
   enabled: () => features.enabled('toolRouter'), boxes: () => allToolboxes(), embed: (texts, opts) => rag.embed(texts, opts),
   embedModel: () => rag.embeddingIdentity(),
-});
+}), { client: PROJECT_STORE });
 
 // Endpoint-scoped probes expire, so repairing a model or its projector does
 // not require restarting noevia before images work again.
