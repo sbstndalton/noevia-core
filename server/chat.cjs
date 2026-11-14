@@ -1716,6 +1716,8 @@ function createChatHandler({
           authorized: !!upstreamHeaders?.Authorization,
           // Council p8-3: a front naming `providers` runs a plain provider row's turn itself (plainProviderRow).
           providers: handoffCaps.has('providers'),
+          // Council p18-3: a front naming `machines` runs a turn on an Inference machine itself (machineRow).
+          machines: handoffCaps.has('machines'),
           // #1726: the retrieved images are settled above (notes, captions, parts on the last user message, the
           // warning); a front naming `retrieved-images` carries them as it carries attached images (R15).
           retrievedImages: retrievedImages.length > 0 && !handoffCaps.has('retrieved-images'), messages: wire,
@@ -1751,8 +1753,11 @@ function createChatHandler({
       if (!why) {
         const names = activeTools.map((t) => t.function?.name).filter((n) => typeof n === 'string');
         const providerRow = native.plainProviderRow(refusalInput);
+        const machineRow = native.machineRow(refusalInput);
         frame = native.preparedTurn({
-          providerRow, runtimeLimit: providerRow ? require('./chat-context.cjs').hostedLimit(provider) : null,
+          providerRow, runtimeLimit: providerRow || machineRow ? require('./chat-context.cjs').hostedLimit(provider) : null,
+          // #1849: a turn on a machine that is not Automatic is a Manual pick of a model that machine serves.
+          machineRow, machineFact: machineRow ? native.machineFact(machineTarget, provider, !wantsAuto) : null,
           startedAt: exchangeStartedAt, model, role: routedRole, auto: wantsAuto, effort, thinkingOff: fastThinkingOff, sampling: sampling.params,
           providerId: provider.id, providerLabel: provider.label, upstreamUrl,
           // reasoning-effort.cjs reads these of the row (modeFor, budgetFieldFor, nativeThinking); never the key.

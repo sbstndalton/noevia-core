@@ -272,6 +272,34 @@ function plainProviderRow(t) {
     && !t.machine && !t.external && !t.chatgpt && !t.routeTarget;
 }
 
+/**
+ * Council p18-3: whether this turn runs on an Inference machine (#1840/#1849) for a front naming the `machines`
+ * capability (noevia-rs chat_machine.rs, its switch NOEVIA_RUST_CHAT_MACHINES, locked off there): the machine's own
+ * keyless row (`machine:<id>`, chat-machines.cjs provider). Never an external row, the sign-in provider, a route target
+ * or a row with a key. The front checks the frame's machine fact against the machine settings again at the cut (same
+ * machine, name, address, port and model, hosted limit) and counts the turn on that machine while it runs (#1880).
+ */
+function machineRow(t) {
+  return !!t && t.machines === true && t.machine === true && typeof t.providerId === 'string' && t.providerId.startsWith('machine:')
+    && !t.external && !t.chatgpt && !t.routeTarget && !t.authorized;
+}
+
+/**
+ * The frame's `machine` fact for a machine row's turn (noevia-rs chat-turn prepared.rs MachineFrame): the target and
+ * the row as chat.cjs settled them (chat-machines.cjs target/provider/measuredProvider). `manual`: a Manual pick of a
+ * model the machine serves (#1849), whose role may be assigned another model. Null when the row is not a machine's.
+ */
+function machineFact(target, provider, manual) {
+  const m = provider && typeof provider === 'object' ? provider.machine : null;
+  if (!target || typeof target !== 'object' || !m || typeof m !== 'object') return null;
+  return {
+    id: m.id, name: m.name, role: m.role, port: m.port, model: m.model, baseUrl: target.baseUrl,
+    ...(Number.isInteger(provider.contextTokens) ? { contextTokens: provider.contextTokens } : {}),
+    ...(m.thinkingSwitch === true ? { thinkingSwitch: true } : {}),
+    ...(manual === true ? { manual: true } : {}),
+  };
+}
+
 const REFUSALS = [
   // A chat id that is not text (a hand-made request): chat.cjs's permission checks throw on it, which the
   // native gate does not reproduce, so the turn stays here.
@@ -280,7 +308,8 @@ const REFUSALS = [
   (t) => (t.diary ? 'diary' : null),
   // A plain provider row (plainProviderRow) is the executor's for a front naming `providers`: it calls the row
   // itself, with the row's key unsealed there, so neither the row nor its key keeps the turn here.
-  (t) => ((t.providerId !== t.defaultProviderId || t.machine || t.external || t.chatgpt || t.routeTarget) && !plainProviderRow(t) ? 'provider' : null),
+  // Council p18-3: so is a machine row's (machineRow) for a front naming `machines`.
+  (t) => ((t.providerId !== t.defaultProviderId || t.machine || t.external || t.chatgpt || t.routeTarget) && !plainProviderRow(t) && !machineRow(t) ? 'provider' : null),
   (t) => (t.authorized && !plainProviderRow(t) ? 'provider-key' : null),
   // #1726's retrieved images (multimodal RAG: their notes, captions and parts) are not the executor's yet. A project's
   // attached images are: they ride on the last user message as image parts (chat.cjs's vision step), which the
@@ -383,14 +412,19 @@ function preparedTurn(t) {
       // [name, write, blocked]: the policy reads the resolution made (chat.cjs `blocked`), in order; the executor
       // makes the same reads when it widens.
       asked: t.widen.asked } } : {}),
-    routeNote: t.routeNote || '', templateGate: t.templateGate === true,
+    // A machine row's turn asks its machine's template for tools (chat.cjs templateGate: `provider.machine && machineTarget`).
+    routeNote: t.routeNote || '', templateGate: t.templateGate === true || t.machineRow === true,
     // The local model manager answers health and load (resolveRuntimeLimit), and grants the model's lease.
     // A plain provider row's turn (plainProviderRow, `providerRow`) never uses the local model manager, its lease or
     // a generated title (chat.cjs: the manager and the title are the default row's and an Inference machine's), and
     // carries its hosted limit (chat-context.cjs hostedLimit), which the front checks against the row.
-    managerEnabled: t.providerRow !== true && t.managerEnabled === true, modelLease: t.providerRow !== true && t.modelLease === true,
-    ...(t.providerRow === true && t.runtimeLimit && typeof t.runtimeLimit === 'object'
+    // A machine row's turn (machineRow, `machineRow`) neither: it keeps its title (chat.cjs: the title is the default
+    // row's and an Inference machine's) and carries its machine fact (machineFact) for the front's check at the cut.
+    managerEnabled: t.providerRow !== true && t.machineRow !== true && t.managerEnabled === true,
+    modelLease: t.providerRow !== true && t.machineRow !== true && t.modelLease === true,
+    ...((t.providerRow === true || t.machineRow === true) && t.runtimeLimit && typeof t.runtimeLimit === 'object'
       ? { runtimeLimit: { tokens: t.runtimeLimit.limit, source: t.runtimeLimit.limitSource } } : {}),
+    ...(t.machineRow === true && t.machineFact && typeof t.machineFact === 'object' ? { machine: t.machineFact } : {}),
     chat: {
       id: t.chatId || null, contextId: t.contextId || null, key: t.chatKey || null,
       grantScope: t.grantScope, grantHolder: t.grantHolder, recentWrites: t.recentWrites,
@@ -877,4 +911,4 @@ function createToolBridge({ secret, json, readJson, asUser, getProject, executeT
   };
 }
 
-module.exports = { HANDOFF_HEADER, CAPS_HEADER, PREPARED_VERSION, EXECUTE_PATH, TARGET_PATH, ABORT_PATH, EDIT_TARGET_PATH, GRANT_PATH, REVOKE_PATH, GRANT_HANDLE_TTL_MS, USAGE_PATH, PREFILL_PATH, NATIVE_PREFIX, SKILLS_PREFIX, CHAT_BODY_CAP, PREPARED_CAP, createHandoff, refusal, refusals, plainProviderRow, reservedText, frameTooLarge, injectedSources, preparedTurn, createAsUser, createToolBridge };
+module.exports = { HANDOFF_HEADER, CAPS_HEADER, PREPARED_VERSION, EXECUTE_PATH, TARGET_PATH, ABORT_PATH, EDIT_TARGET_PATH, GRANT_PATH, REVOKE_PATH, GRANT_HANDLE_TTL_MS, USAGE_PATH, PREFILL_PATH, NATIVE_PREFIX, SKILLS_PREFIX, CHAT_BODY_CAP, PREPARED_CAP, createHandoff, refusal, refusals, plainProviderRow, machineRow, machineFact, reservedText, frameTooLarge, injectedSources, preparedTurn, createAsUser, createToolBridge };

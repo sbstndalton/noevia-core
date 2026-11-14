@@ -1435,3 +1435,72 @@ test('index.cjs hands the tool bridge the approval registry\'s own grant functio
     assert.equal(src.match(new RegExp(`(?:const|let|var|function)\\s+${fn}\\b`, 'g')), null, `${fn} is declared nowhere else`);
   }
 });
+
+test('a turn on an Inference machine hands off only to a front naming machines, with its machine fact (council p18-3)', () => {
+  const base = { diary: false, compactOnly: false, providerId: 'machine:qa-m1', defaultProviderId: 'default', machine: true, external: false,
+    chatgpt: false, routeTarget: false, authorized: false, attachedImages: 0, retrievedImages: false, messages: [{ role: 'user', content: 'x' }],
+    provenance: false, framingReasoner: false, narrowed: false, gate: false, supervision: false, injected: false, pageSave: false };
+  // Without the capability: as before.
+  assert.equal(native.refusal(base), 'provider');
+  assert.equal(native.refusal({ ...base, machines: 'yes' }), 'provider', 'only true names it');
+  assert.equal(native.refusal({ ...base, providers: true }), 'provider', "the provider rows' capability is not a machine's");
+  // With it: the machine row is the front's.
+  const named = { ...base, machines: true };
+  assert.equal(native.machineRow(named), true);
+  assert.equal(native.refusal(named), null);
+  // Never an external row, the sign-in provider, a route target, a row with a key, or a row that is not a machine's.
+  for (const change of [{ external: true }, { chatgpt: true }, { routeTarget: true }, { machine: false }, { providerId: 'qa-provider' },
+    { providerId: 'default' }, { providerId: 42 }]) {
+    assert.equal(native.machineRow({ ...named, ...change }), false, JSON.stringify(change));
+    assert.notEqual(native.refusal({ ...named, ...change }), null, JSON.stringify(change));
+  }
+  assert.equal(native.machineRow({ ...named, authorized: true }), false);
+  assert.equal(native.refusal({ ...named, authorized: true }), 'provider');
+  assert.equal(native.machineRow(null), false);
+  assert.equal(native.machineRow(undefined), false);
+  // Every other reason still keeps the turn here.
+  assert.equal(native.refusal({ ...named, diary: true }), 'diary');
+  assert.equal(native.refusal({ ...named, provenance: true }), 'provenance');
+  assert.equal(native.refusal({ ...named, gate: true }), 'tool-gate');
+
+  // The fact: what chat-machines.cjs target() and provider() settled.
+  const target = { role: 'fast', machine: { id: 'qa-m1', name: 'QA box', address: 'http://10.0.0.9' }, port: 8080, model: 'qa-model',
+    baseUrl: 'http://10.0.0.9:8080' };
+  const row = { id: 'machine:qa-m1', label: 'Fast model’s machine (QA box)', baseUrl: 'http://10.0.0.9:8080/v1', apiKey: '', shared: true,
+    contextTokens: 16384, machine: { id: 'qa-m1', name: 'QA box', role: 'fast', port: 8080, model: 'qa-model' } };
+  assert.deepEqual(native.machineFact(target, row, false),
+    { id: 'qa-m1', name: 'QA box', role: 'fast', port: 8080, model: 'qa-model', baseUrl: 'http://10.0.0.9:8080', contextTokens: 16384 });
+  assert.deepEqual(native.machineFact(target, { ...row, contextTokens: undefined, machine: { ...row.machine, thinkingSwitch: true } }, true),
+    { id: 'qa-m1', name: 'QA box', role: 'fast', port: 8080, model: 'qa-model', baseUrl: 'http://10.0.0.9:8080', thinkingSwitch: true, manual: true });
+  assert.equal(native.machineFact(null, row, false), null);
+  assert.equal(native.machineFact(target, { ...row, machine: undefined }, false), null);
+  assert.equal(native.machineFact(target, null, false), null);
+
+  // The frame: no manager, no lease, the title kept, the hosted limit, the template gate, the fact.
+  const title = { chatId: 'qa-chat', listId: null, firstMessage: 'QA', firstReply: '', enabled: true };
+  const turn = { startedAt: 1, model: 'qa-model', effort: 'default', providerId: 'machine:qa-m1', providerLabel: row.label,
+    upstreamUrl: 'http://10.0.0.9:8080/v1/chat/completions', limitScope: 'qa', messages: [], tools: [], routes: [], writes: [], public: [],
+    automaticOnlyWrites: [], managerEnabled: true, modelLease: true, templateGate: false, chatId: 'qa-chat', contextId: 'qa-chat',
+    chatKey: 'qa-chat', title, message: 'QA', streamIdleMs: 0 };
+  const limit = require('./chat-context.cjs').hostedLimit(row);
+  const fact = native.machineFact(target, row, false);
+  const f = native.preparedTurn({ ...turn, machineRow: true, machineFact: fact, runtimeLimit: limit });
+  assert.equal(f.managerEnabled, false);
+  assert.equal(f.modelLease, false);
+  assert.equal(f.templateGate, true);
+  assert.equal(f.chat.title, title, 'a machine turn keeps its title');
+  assert.deepEqual(f.runtimeLimit, { tokens: limit.limit, source: limit.limitSource });
+  assert.deepEqual(f.machine, fact);
+  // A machine row without its fact goes out without one: the front refuses it (never runs it as this machine's engine).
+  assert.equal('machine' in native.preparedTurn({ ...turn, machineRow: true, machineFact: null, runtimeLimit: limit }), false);
+  // Any other frame is the one the earlier executors read: no machine or runtimeLimit key, the flags as given.
+  for (const other of [turn, { ...turn, machineRow: false, machineFact: fact, runtimeLimit: limit }, { ...turn, machineRow: 'yes', machineFact: fact }]) {
+    const g = native.preparedTurn(other);
+    assert.equal('machine' in g, false);
+    assert.equal('runtimeLimit' in g, false);
+    assert.equal(g.managerEnabled, true);
+    assert.equal(g.modelLease, true);
+    assert.equal(g.templateGate, false);
+    assert.equal(g.chat.title, title);
+  }
+});
