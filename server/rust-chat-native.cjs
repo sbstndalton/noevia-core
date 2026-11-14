@@ -89,8 +89,10 @@
 //   POST /internal/chat/usage          {user, model, reported}
 //        -> 204                          the reply's token use, recorded by usage.cjs (recordUsage) as the user:
 //                                        this process stays the one writer of the account's usage file
-//   POST /internal/chat/prefill        {user, model, promptTokens, firstTokenMs}
-//        -> 204                          one prefill observation for the tool budget (prefill.cjs recordSample)
+//   POST /internal/chat/prefill        {user, model, promptTokens, firstTokenMs, measureScope?}
+//        -> 204                          one prefill observation for the tool budget (prefill.cjs recordSample); a
+//                                        turn on an Inference machine names its row (`machine:<id>`, council p18-3)
+//                                        and the sample is kept in that machine's scope, as chat.cjs keeps it
 //   POST /internal/chat/native/health            {user}                -> 200 {ok, body}   modelManager.health()
 //   POST /internal/chat/native/load              {user, model, lease}  -> 200 {ok}         modelManager.load(model)
 //        `lease` is the value of the front's X-Noevia-Lease header for this turn (its admission lease's gate
@@ -773,7 +775,11 @@ function createToolBridge({ secret, json, readJson, asUser, getProject, executeT
     if (path === PREFILL_PATH) {
       const who = text(body?.user, USER_CAP), model = modelName(body?.model), prompt = body?.promptTokens, ms = body?.firstTokenMs;
       if (!who || !model || !Number.isSafeInteger(prompt) || prompt <= 0 || !Number.isFinite(ms) || ms <= 0) { json(res, 400, { error: 'user, model, promptTokens and firstTokenMs are required.' }); return true; }
-      try { await asUser(who, async () => recordSample(model, prompt, ms)); }
+      // Council p18-3: absent = this machine's engine, as before; else only a machine row's id, never unscoped: a sample
+      // that names a scope this bridge cannot keep is refused, not recorded as this machine's.
+      const scope = body?.measureScope;
+      if (scope !== undefined && !(modelName(scope) && /^machine:./.test(scope))) { json(res, 400, { error: 'measureScope must name a machine row.' }); return true; }
+      try { await asUser(who, async () => (scope === undefined ? recordSample(model, prompt, ms) : recordSample(model, prompt, ms, scope))); }
       catch (error) {
         if (missing(error)) { noAccount(res); return true; }
         log(`[chat] native prefill bridge failed: ${String(error?.message || error).slice(0, 300)}`);

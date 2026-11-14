@@ -1504,3 +1504,21 @@ test('a turn on an Inference machine hands off only to a front naming machines, 
     assert.equal(g.chat.title, title);
   }
 });
+
+test("a machine turn's prefill sample is kept in that machine's scope, never unscoped (council p18-3)", async () => {
+  const { call, calls } = bridge();
+  const sample = { user: 'qa-user', model: 'qa-model', promptTokens: 52, firstTokenMs: 310 };
+  assert.deepEqual(await call(native.PREFILL_PATH, { ...sample, measureScope: 'machine:qa-m1' }), { handled: true, status: 204, body: undefined });
+  assert.deepEqual(calls.at(-2), ['asUser', 'qa-user']);
+  assert.deepEqual(calls.at(-1), ['recordSample', 'qa-model', 52, 310, 'machine:qa-m1']);
+  // Without a scope: this machine's engine, called exactly as before (three arguments).
+  assert.equal((await call(native.PREFILL_PATH, sample)).status, 204);
+  assert.deepEqual(calls.at(-1), ['recordSample', 'qa-model', 52, 310]);
+  const before = calls.length;
+  for (const measureScope of ['', 'machine:', 'qa-provider', 'default', 42, null, ['machine:qa-m1'], 'machine:qa\u0000m1', `machine:${'x'.repeat(1000)}`]) {
+    assert.equal((await call(native.PREFILL_PATH, { ...sample, measureScope })).status, 400, JSON.stringify(measureScope));
+  }
+  assert.equal(calls.length, before, 'a refused scope records nothing');
+  // The machine turn's hand-off and the scoped bridge are one change: a core that hands a machine turn off reads it.
+  assert.equal(typeof native.machineRow, 'function');
+});
