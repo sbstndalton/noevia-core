@@ -252,6 +252,16 @@ test('the pure helpers: loopback only for QA, origins parsed with trailing slash
   assert.equal(allowed('not a url'), false);
 });
 
+test('an opaque origin never gets the Nextcloud credential, even with null listed (#2900)', () => {
+  const allowed = createCredentialOriginCheck('null, https://a.example');
+  for (const url of ['dav://a.example/remote.php/dav', 'webdav://qa-nextcloud.test/', 'data:text/plain,qa', 'file:///srv/qa']) {
+    assert.equal(new URL(url).origin, 'null', url);
+    assert.equal(allowed(url), false, url);
+  }
+  assert.equal(allowed('https://a.example/remote.php/dav'), true);
+  assert.equal(createCredentialOriginCheck(['null'])('dav://a.example/'), false);
+});
+
 test('an MCP HTTP failure reaches the model as a neutral status line; the body goes only to the log (#185)', async () => {
   const servers = [{ id: 'b', url: 'http://b/mcp', auth: 'bearer', tokenEnv: 'B_TOKEN' }];
   const { wiring, mcp } = build({ servers, catalogues: { 'http://b/mcp': [rawTool('b_read')] }, env: { B_TOKEN: 'secret' } });

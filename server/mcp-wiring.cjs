@@ -49,7 +49,11 @@ function createCredentialOriginCheck(origins) {
   const list = Array.isArray(origins) ? origins : parseNextcloudOrigins(origins);
   return function mcpCredentialOriginAllowed(baseUrl) {
     try {
-      return list.includes(new URL(baseUrl).origin);
+      const { origin } = new URL(baseUrl);
+      // An address with a non-special scheme (dav://, data:, file:) has an opaque origin, which
+      // serializes as 'null'; a list naming 'null' must not let a credential go to it (#2900).
+      if (origin === 'null') return false;
+      return list.includes(origin);
     } catch { return false; }
   };
 }
