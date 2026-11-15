@@ -94,6 +94,8 @@ function createMcpWiring({
   // How often the Rust front's directory table is looked at on the hot paths (0: every time).
   directoryCheckMs = 250,
   nativeCalls = null,
+  // Council p26: NOEVIA_RUST_MCP_ROUTE=1 (with nativeCalls on) hands the routing too (noevia-rs mcp_route.rs).
+  nativeRoute = null,
 }) {
   const rateLimit = require('./tool-rate-limit.cjs');
   const REFRESH_ASK_MS = 5000;
@@ -391,6 +393,10 @@ function createMcpWiring({
    *  back to name routing would hand the query, with that server's credential, to a directory
    *  server (#891). Chat tool calls keep using executeMcpToolCall. */
   async function executeOperatorToolCall(name, args, signal) {
+    if (routedNatively()) {
+      const answer = await executeRoutedNativeToolCall(name, args, signal, undefined, true);
+      if (answer !== NOT_NATIVE) return answer;
+    }
     const serverId = operatorServerFor(name);
     if (serverId === undefined) {
       logger.warn(`[mcp] refused "${name}" for a fixed caller: no single operator MCP server offers it`);
@@ -402,6 +408,10 @@ function createMcpWiring({
 
   async function executeMcpToolCall(name, args, signal, serverId) {
     refreshDirectory();
+    if (routedNatively()) {
+      const answer = await executeRoutedNativeToolCall(name, args, signal, serverId, false);
+      if (answer !== NOT_NATIVE) return answer;
+    }
     const route = routeMcpTool(name, serverId);
     if (route.error) return route.error;
     const known = route.known;
@@ -609,6 +619,70 @@ function createMcpWiring({
     const reduced = reduceToolResult(body.text, { maxChars: resultCap });
     if (reduced.reduced) logger.log(`[tool-result] ${name}: ${body.text.length} → ${reduced.text.length} chars`);
     return reduced.text;
+  }
+
+  /** How long a 404 (a front that does not route) keeps this process routing itself before it asks again. */
+  let routeOffUntil = 0;
+  /** Whether the front is asked to route (council p26): both switches, and no recent 404. */
+  const routedNatively = () => !!(nativeRoute && nativeCalls && Date.now() >= routeOffUntil && nativeRoute.enabled() && nativeCalls.enabled());
+  /** One call routed by the Rust front (noevia-rs mcp_route.rs, POST /v1/mcp/call-routed): it chooses the server
+   *  over its own discovery snapshot by core's rules (#865, #891), runs the call as executeNativeToolCall's does and
+   *  reduces the result. The scope's facts travel with it. The Nextcloud pass-through is sent only when the front
+   *  answers that the call routes to a Nextcloud server (nothing has been sent then), as core's own order reads it
+   *  only there. A fixed caller's refusal is thrown with its publicMessage, as executeOperatorToolCall throws it. */
+  async function executeRoutedNativeToolCall(name, args, signal, serverId, operator) {
+    const store = scope.getStore();
+    const editTarget = typeof store?.internalEditTarget === 'string' ? store.internalEditTarget : null;
+    const workspace = store && store.workspace;
+    const base = {
+      name,
+      ...(serverId === undefined || serverId === null ? {} : { serverId: String(serverId) }),
+      operator: !!operator,
+      arguments: args ?? {},
+      user: text(store?.authn?.user?.id),
+      workspaceUser: workspace ? String(workspace.userId ?? '') : null,
+      project: internalCallProjectId(),
+      editTarget,
+      write: !!isWriteTool(name),
+    };
+    const stopped = () => `ERROR calling ${name}: This operation was aborted`;
+    const ask = async (payload) => {
+      try {
+        return { answer: await nativeRoute.call(payload, { signal }) };
+      } catch (err) {
+        if ((err && err.name === 'AbortError') || (signal && signal.aborted)) return { text: stopped() };
+        if (err && err.cause && err.cause.name === 'TimeoutError') return { text: stopped() };
+        logger.warn(`[mcp] ${name}: the front's routed tool call could not be asked (${err && err.code ? err.code : 'error'})`);
+        return { text: `ERROR calling ${name}: ${neverSent(err) ? NATIVE_UNAVAILABLE : NATIVE_UNKNOWN}` };
+      }
+    };
+    let asked = await ask(base);
+    if (asked.text !== undefined) return asked.text;
+    let answer = asked.answer;
+    if (answer && answer.status === 200 && answer.body && answer.body.nextcloud === 'needed') {
+      const passThrough = mcpAuthHeaders();
+      const nextcloud = passThrough ? Object.fromEntries(Object.entries(passThrough).map(([k, v]) => [k, String(v)])) : null;
+      asked = await ask({ ...base, nextcloud });
+      if (asked.text !== undefined) return asked.text;
+      answer = asked.answer;
+    }
+    if (answer && answer.status === 404) {
+      logger.warn('[mcp] NOEVIA_RUST_MCP_ROUTE is on here, but the front does not route tool calls: this process routes them for a minute');
+      routeOffUntil = Date.now() + NATIVE_RECHECK_MS;
+      return NOT_NATIVE;
+    }
+    if (signal && signal.aborted) return stopped();
+    if (answer && (answer.status === 400 || answer.status === 503)) {
+      logger.warn(`[mcp] ${name}: the front's routed tool call answered ${answer.status}`);
+      return `ERROR calling ${name}: ${answer.status === 400 ? NATIVE_REFUSED : NATIVE_UNAVAILABLE}`;
+    }
+    const body = answer && answer.status === 200 ? answer.body : null;
+    if (body && typeof body.thrown === 'string') throw Object.assign(Error(body.thrown), { publicMessage: body.thrown });
+    if (!body || typeof body.text !== 'string') {
+      logger.warn(`[mcp] ${name}: the front's routed tool call answered ${answer ? answer.status : 'nothing'}`);
+      return `ERROR calling ${name}: ${NATIVE_UNKNOWN}`;
+    }
+    return body.text;
   }
 
   return {

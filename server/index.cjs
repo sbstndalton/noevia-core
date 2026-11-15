@@ -802,6 +802,8 @@ const mcpCredentialOriginAllowed = createCredentialOriginCheck(process.env.MCP_N
 // The live server list, discovery, per-server credentials and the MCP executor: mcp-wiring.cjs.
 // It appends the directory servers to MCP_SERVERS itself and keeps that array current.
 const RUST_MCP_CALLS = process.env.NOEVIA_RUST_MCP_CALLS === '1';
+// Council p26: NOEVIA_RUST_MCP_ROUTE=1 (off by default; only with the calls switch) lets the front choose the server.
+const RUST_MCP_ROUTE = process.env.NOEVIA_RUST_MCP_ROUTE === '1';
 const mcpWiring = createMcpWiring({
   servers: MCP_SERVERS, mcp, directoryMcp, mcpOAuth, mcpKeys, directoryUrlAllowed,
   // Discovery is the Rust front's (mcp_discovery_actor.rs); this process asks it over the internal store.
@@ -814,6 +816,7 @@ const mcpWiring = createMcpWiring({
   reduceToolResult, resultCap: TOOL_RESULT_CAP,
   // Track R5: NOEVIA_RUST_MCP_CALLS=1 (off by default) hands each routed tool call to the Rust front.
   nativeCalls: { enabled: () => RUST_MCP_CALLS, call: (payload, opts) => PROJECT_STORE.mcpCall(payload, opts) },
+  nativeRoute: { enabled: () => RUST_MCP_ROUTE, call: (payload, opts) => PROJECT_STORE.mcpCallRouted(payload, opts) },
 });
 const { state: mcpState, oauthServerIds, accountReady, discoverMcpTools, executeMcpToolCall, operatorServerFor, executeOperatorToolCall } = mcpWiring;
 

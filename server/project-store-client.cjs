@@ -382,6 +382,12 @@ function createClient({ port, token, fetchImpl = globalThis.fetch, timeoutMs = T
     async mcpCall(payload, { signal = null } = {}) {
       return call('mcp/call', payload, MCP_CALL_WAIT_MS, signal);
     },
+    /** Council p26: one MCP tool call routed by the front too (noevia-rs mcp_route.rs, `POST /v1/mcp/call-routed`):
+     *  `{ status, body }`, where 200 is `{ text }`, `{ thrown }` or `{ nextcloud: 'needed', server }`, and 404 means
+     *  the front does not route. `signal` is the chat's Stop. */
+    async mcpCallRouted(payload, { signal = null } = {}) {
+      return call('mcp/call-routed', payload, MCP_CALL_WAIT_MS, signal);
+    },
     async mcpDiscovery({ force = false, generation = null, incarnation = null } = {}) {
       const { status, body } = await call('mcp/discovery', { ...(typeof incarnation === 'string' ? { incarnation } : {}), ...(force ? { force: true } : {}), ...(Number.isSafeInteger(generation) ? { generation } : {}) }, MCP_DISCOVERY_WAIT_MS);
       if (status === 200 && body && (body.unchanged === true || (body.version === 1 && Array.isArray(body.servers) && Array.isArray(body.offers) && Array.isArray(body.boxes)))) return body;
