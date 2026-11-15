@@ -4,7 +4,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { AsyncLocalStorage } = require('node:async_hooks');
-const { createMcpWiring, createDirectoryUrlAllowed, createCredentialOriginCheck, parseNextcloudOrigins } = require('../tests/server/oracle/mcp-wiring-with-reference.cjs');
+const { createMcpWiring, createDirectoryUrlAllowed, createCredentialOriginCheck, parseNextcloudOrigins, withoutUserinfo } = require('../tests/server/oracle/mcp-wiring-with-reference.cjs');
 
 const rawTool = (name, readOnly) => ({ name, description: name, inputSchema: { type: 'object', properties: {} }, annotations: readOnly === undefined ? undefined : { readOnlyHint: readOnly } });
 
@@ -250,6 +250,23 @@ test('the pure helpers: loopback only for QA, origins parsed with trailing slash
   assert.equal(allowed('https://a.example/remote.php/dav'), true);
   assert.equal(allowed('https://b.example/'), false);
   assert.equal(allowed('not a url'), false);
+});
+
+test('the refusal warning names the address without its user name or password (#2904)', () => {
+  // The same table as the Rust front's mcp_nextcloud.rs without_userinfo test.
+  for (const [from, to] of [
+    ['https://qa:pw@other.test/dav', 'https://other.test/dav'],
+    ['https://qa@x:pw@other.test/dav?a@b', 'https://other.test/dav?a@b'],
+    ['https:\\\\qa:pw@other.test\\dav', 'https:\\\\other.test\\dav'],
+    ['dav://qa:pw@cloud.example.test/', 'dav://cloud.example.test/'],
+    ['https://other.test/a@b', 'https://other.test/a@b'],
+    ['https://other.test#qa:pw@x', 'https://other.test#qa:pw@x'],
+    ['https:/qa:pw@other.test/', 'https:/qa:pw@other.test/'],
+    ['1https://qa:pw@other.test/', '1https://qa:pw@other.test/'],
+    ['https://ü:pw@other.test/', 'https://other.test/'],
+    ['https://qa:pw@', 'https://'],
+    ['', ''],
+  ]) assert.equal(withoutUserinfo(from), to, from);
 });
 
 test('an opaque origin never gets the Nextcloud credential, even with null listed (#2900)', () => {
