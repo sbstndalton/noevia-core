@@ -15,6 +15,29 @@ test('appends text-free lines, rotates at the bound, and never throws', (t) => {
   createDecisionLog({ dir: path.join(dir, 'missing', 'deeper'), echo: null })('route', {}); // unwritable: silently skipped
 });
 
+test('noevia#2887: the bound counts the line in bytes, as the file is counted', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'noevia-dlog-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const at = () => new Date('2026-09-22T08:00:00Z');
+  const entry = { cause: '\u20ac'.repeat(10) };
+  const line = JSON.stringify({ at: at().toISOString(), kind: 'k', ...entry }) + '\n';
+  const bytes = Buffer.byteLength(line);
+  assert.ok(bytes > line.length, 'three-byte characters: more bytes than units');
+  const file = path.join(dir, 'system-one-decisions.jsonl');
+  // Exactly the bound fits; the next line rotates, so the file never holds more than maxBytes.
+  const log = createDecisionLog({ dir, maxBytes: bytes, now: at, echo: null });
+  log('k', entry);
+  assert.equal(fs.statSync(file).size, bytes);
+  assert.equal(fs.existsSync(`${file}.1`), false);
+  log('k', entry);
+  assert.equal(fs.statSync(`${file}.1`).size, bytes);
+  assert.equal(fs.statSync(file).size, bytes);
+  // A bound under the line's bytes but over its units: before the fix the line was written past the bound.
+  const small = fs.mkdtempSync(path.join(os.tmpdir(), 'noevia-dlog-')); t.after(() => fs.rmSync(small, { recursive: true, force: true }));
+  createDecisionLog({ dir: small, maxBytes: bytes - 1, now: at, echo: null })('k', entry);
+  // The rotation of a file that does not exist yet throws, so the line is skipped (unchanged rule).
+  assert.equal(fs.existsSync(path.join(small, 'system-one-decisions.jsonl')), false);
+});
+
 test('summary counts selections, fallbacks and margin buckets', () => {
   const s = summarize([
     JSON.stringify({ kind: 'route', selected: 'fast', margin: 0.02, fellBack: null }),

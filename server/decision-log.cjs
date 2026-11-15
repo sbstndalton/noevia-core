@@ -12,7 +12,8 @@ function createDecisionLog({ dir, name = 'system-one-decisions.jsonl', maxBytes 
     try {
       const line = JSON.stringify({ at: now().toISOString(), kind, ...entry }) + '\n';
       let size = 0; try { size = fs.statSync(file).size; } catch { /* first write */ }
-      if (size + line.length > maxBytes) fs.renameSync(file, `${file}.1`);
+      // noevia#2887: both in bytes (line.length is UTF-16 units, so non-ASCII lines grew the file past maxBytes).
+      if (size + Buffer.byteLength(line) > maxBytes) fs.renameSync(file, `${file}.1`);
       fs.appendFileSync(file, line, { mode: 0o600 });
     } catch { /* a full disk must not break a chat */ }
   };
