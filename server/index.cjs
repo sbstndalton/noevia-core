@@ -982,6 +982,19 @@ const chatBrains = chatBrainLib.createBrainRunner({
 // #2153: transcripts are written by the Rust store alone; the front tails its per-user change journal and runs
 // the mirror and brain schedules (rust-chat-mirror-v1). It calls these two executors on loopback.
 const chatMirrorBridge = require('./rust-chat-mirror.cjs').createExecutorBridge({ secret: FRONT_SECRET, json, readJson, mirror: chatVaultMirror, brains: chatBrains });
+// #742 under NOEVIA_RUST_CHAT_BRAIN=1: the front builds the brains itself and reads here only what this process knows
+// (the same functions the runner and builder above are given). Without the switch both paths are unknown (404).
+const chatBrainFactsBridge = require('./rust-chat-brain-facts.cjs').createBrainFactsBridge({ secret: FRONT_SECRET, json, readJson,
+  enabled: (userId) => features.enabled('framingReasoner') && vaultMirrorAvailable(userId) && vaultMirrorLib.readPreferences(workspaceStore.get(userId).dir).enabled,
+  builderEnabled: () => features.enabled('framingReasoner') && features.enabled('chatFraming'),
+  model: () => framingSettings.get().framingReasonerModel,
+  loadedModel: () => lastLoadedModel(),
+  keep: () => require('./rerank-settings.cjs').withSettings(() => require('./llamacpp-manager.cjs').keepAlongside()),
+  loadRefusal: typeof modelManager.loadRefusal === 'function' ? modelManager.loadRefusal : null,
+  engine: () => getProvider(DEFAULT_PROVIDER_ID), headers: providerHeaders,
+  jsonSchema: (row) => require('./plan-constrained-decoding.cjs').supportsJsonSchema(row),
+  record: (entry) => recordDecision('chat-brain', entry),
+});
 // Track R8: the native chat executor's hand-off and tool bridges (rust-chat-native.cjs; only the front's loopback calls).
 const chatWriteTargetFor = (name, rawArgs, { user }) => (driveTools.names.has(name) ? driveTools.describeTarget(user, name, rawArgs) : null);
 // #687: the storage account a project file edit is bound to (the chat loop and the native executor's edit-target bridge).
@@ -1337,6 +1350,7 @@ async function handleRequestInner(req, res) {
   if (require('./rust-chat-framing-suggest.cjs').refuseOwned(req, res, { parseRequestUrl, json })) return;
   if (await chatFramingSuggestBridge(req, res)) return;
   if (await chatMirrorBridge(req, res)) return;
+  if (await chatBrainFactsBridge(req, res)) return;
   if (await chatNativeTools(req, res)) return;
   // And the chat turn itself (chat port S5): only the front's relay reaches the pipeline below (rust-chat-turn.cjs).
   if (require('./rust-chat-turn.cjs').refuseOwned(req, res, { parseRequestUrl, json })) return;
