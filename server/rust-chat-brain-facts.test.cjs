@@ -110,3 +110,41 @@ test('decision lines are recorded one by one; a failing write never fails the ca
   assert.equal((await call(request(DECISIONS_PATH, { body: { lines: 'x' } }))).status, 400);
   assert.equal((await call(request(DECISIONS_PATH, { body: { lines: Array(65).fill({}) } }))).status, 400);
 });
+
+test('facts the front names native are left out; unknown names are ignored; a bad list is refused', async () => {
+  let engineReads = 0;
+  const { call } = bridge({ get engine() { engineReads += 1; return { baseUrl: 'http://127.0.0.1:9/v1', apiKey: 'qa-key' }; } });
+  const build = (native) => call(request(FACTS_PATH, { body: { user: 'u1', chatId: 'c1', phase: 'build', native } }));
+  let r = await build(['engine']);
+  assert.equal(r.status, 200);
+  assert.equal('engine' in r.body.builder, false, 'the front answers the engine row itself');
+  assert.equal(engineReads, 0, 'and getProvider is not read');
+  assert.deepEqual([r.body.builder.model, r.body.builder.loadedModel, r.body.builder.loadRefusal], ['qa-reasoner', 'qa-answer', false]);
+  r = await build(['engine', 'qa-later-fact']);
+  assert.equal('engine' in r.body.builder, false);
+  r = await build(['qa-later-fact']);
+  assert.equal(r.body.builder.engine.baseUrl, 'http://127.0.0.1:9/v1', 'an unknown name changes nothing');
+  r = await build([]);
+  assert.equal(r.body.builder.engine.baseUrl, 'http://127.0.0.1:9/v1');
+  // The re-check has no builder facts either way.
+  r = await call(request(FACTS_PATH, { body: { user: 'u1', chatId: 'c1', phase: 'recheck', native: ['engine'] } }));
+  assert.deepEqual(r.body, { enabled: true });
+  for (const native of ['engine', { engine: true }, [1], [null], Array(17).fill('engine')]) {
+    assert.equal((await build(native)).status, 400, JSON.stringify(native).slice(0, 40));
+  }
+});
+
+test('noevia#2899: the default row is read without a request workspace (index.cjs wiring)', () => {
+  // index.cjs cannot be loaded in a unit test; its wiring is checked as text: both brain paths read the default
+  // row through the registry over [DEFAULT_PROVIDER_ROW], never through the workspace-bound getProvider.
+  const text = require('node:fs').readFileSync(require('node:path').join(__dirname, 'index.cjs'), 'utf8');
+  assert.match(text, /const defaultProviderRegistry = require\('\.\/providers\.cjs'\)\.createProviderRegistry\(\{ PROVIDERS: \[DEFAULT_PROVIDER_ROW\], DEFAULT_PROVIDER_ID \}\);/);
+  assert.match(text, /createWorkspaceStore\(DATA_DIR, DEFAULT_PROVIDER_ROW, secretStore,/);
+  assert.match(text, /engine: \(\) => defaultProviderRegistry\.getProvider\(DEFAULT_PROVIDER_ID\), headers: providerHeaders,/);
+  // And the registry answers the default row, with its capabilities, from a list that holds only it.
+  const { createProviderRegistry } = require('./providers.cjs');
+  const row = { id: 'default', label: 'Local inference', baseUrl: 'http://127.0.0.1:9', apiKey: 'qa-key', shared: true, capabilities: { jsonSchemaParam: true } };
+  const { getProvider, providerHeaders } = createProviderRegistry({ PROVIDERS: [row], DEFAULT_PROVIDER_ID: 'default' });
+  assert.deepEqual(getProvider('default'), { ...row, capabilities: { jsonSchemaParam: true } });
+  assert.deepEqual(providerHeaders(getProvider('default'), {}), { 'Content-Type': 'application/json', Authorization: 'Bearer qa-key' });
+});

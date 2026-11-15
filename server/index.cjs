@@ -192,8 +192,12 @@ if (process.env.LEMONADE_API_KEY && !process.env.INFERENCE_API_KEY) console.warn
 const DEFAULT_PROVIDER_CAPABILITIES = require('./providers.cjs').engineCapabilities(MODEL_MANAGER_KIND);
 // Set once the chat vault mirror exists (below); until then there is nothing to nudge.
 let projectsChangedElsewhere = () => {};
-const workspaceStore = createWorkspaceStore(DATA_DIR, { id: DEFAULT_PROVIDER_ID, label: DEFAULT_PROVIDER_LABEL, baseUrl: INFERENCE_BASE, apiKey: INFERENCE_KEY, shared: true,
-  ...(DEFAULT_PROVIDER_CAPABILITIES ? { capabilities: DEFAULT_PROVIDER_CAPABILITIES } : {}) }, secretStore, { projectStore: PROJECT_STORE,
+// The deployment's default row. getProvider(DEFAULT_PROVIDER_ID) always answers it (workspace.cjs mergeProviders puts it
+// first and drops any other row of that id), so work outside a request reads it through defaultProviderRegistry below
+// (noevia#2899: the registry over PROVIDERS needs a request's workspace and throws without one).
+const DEFAULT_PROVIDER_ROW = { id: DEFAULT_PROVIDER_ID, label: DEFAULT_PROVIDER_LABEL, baseUrl: INFERENCE_BASE, apiKey: INFERENCE_KEY, shared: true,
+  ...(DEFAULT_PROVIDER_CAPABILITIES ? { capabilities: DEFAULT_PROVIDER_CAPABILITIES } : {}) };
+const workspaceStore = createWorkspaceStore(DATA_DIR, DEFAULT_PROVIDER_ROW, secretStore, { projectStore: PROJECT_STORE,
   // #1264: each store save is counted against the request that caused it (holdForStoreSaves).
   onStoreSave: (promise) => { const scope = requestScope.getStore(); if (scope && scope.storeSaves) scope.storeSaves.push(promise); },
   // M4: the front saved a project or free-chat write Node's request would have followed with a
@@ -442,6 +446,8 @@ const PROVIDERS = arrayProxy('providers');
 // The provider registry: lookup and request headers (providers.cjs). The files are the Rust front's.
 const providerRegistry = require('./providers.cjs').createProviderRegistry({ PROVIDERS, DEFAULT_PROVIDER_ID });
 const { getProvider, providerHeaders } = providerRegistry;
+// noevia#2899: the default row without a request's workspace (the brain builds the front schedules, the brain facts).
+const defaultProviderRegistry = require('./providers.cjs').createProviderRegistry({ PROVIDERS: [DEFAULT_PROVIDER_ROW], DEFAULT_PROVIDER_ID });
 
 const FREE_CHATS = arrayProxy('freeChats');
 
@@ -991,7 +997,7 @@ const chatBrainFactsBridge = require('./rust-chat-brain-facts.cjs').createBrainF
   loadedModel: () => lastLoadedModel(),
   keep: () => require('./rerank-settings.cjs').withSettings(() => require('./llamacpp-manager.cjs').keepAlongside()),
   loadRefusal: typeof modelManager.loadRefusal === 'function' ? modelManager.loadRefusal : null,
-  engine: () => getProvider(DEFAULT_PROVIDER_ID), headers: providerHeaders,
+  engine: () => defaultProviderRegistry.getProvider(DEFAULT_PROVIDER_ID), headers: providerHeaders,
   jsonSchema: (row) => require('./plan-constrained-decoding.cjs').supportsJsonSchema(row),
   record: (entry) => recordDecision('chat-brain', entry),
 });
