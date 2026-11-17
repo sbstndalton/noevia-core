@@ -3,7 +3,6 @@ const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const documents = require('./documents.cjs');
-const largeDocuments = require('./large-document-lock.cjs');
 const { quoteName } = require('./quoted-name.cjs');
 const hash = value => crypto.createHash('sha256').update(value).digest('hex');
 
@@ -85,35 +84,6 @@ async function ingest(workspace, projectId, name, bytes, previous, { ocrBudget, 
       ...(out.stoppedAt ? { stoppedAt: stoppedRecord(out.stoppedAt) } : {}),
       error: out.error, ...(out.errorId ? { errorId: out.errorId } : {}), indexing: stale || previous?.document?.availableVersion === availableVersion ? previous?.document?.indexing || 'unavailable' : 'pending' } };
 }
-/**
- * #1885 follow-up: a sync whose storage read of a document failed (a large file whose body did not arrive in
- * time, say) never reached ingest, so a stored result that is reopenable (documents.reopenable: OCR refused
- * for size, or the #1885 shared-memory upload failure) was never reopened, and every later sync failed the
- * same way. When the previous version's own original and result are stored here, that result is reopened
- * from the stored original instead: once (a reopened result is marked complete and no longer matches),
- * under the large-document lock (completeDocument takes it for a large file) and within the sync's OCR
- * budget. Returns ingest's record for that version, or null when there is nothing to reopen. The storage
- * file itself was not read, so the caller still reports the refresh as failed.
- */
-async function reopenStored(workspace, projectId, name, previous, options = {}) {
-  const d = previous?.document;
-  if (!d || !/^[a-f0-9]{64}$/.test(d.version || '') || !/^[a-f0-9]{64}$/.test(d.byteHash || '')) return null;
-  // The version is keyed by the extractor, so a record from an older extractor is re-read in full on a
-  // successful read instead; it is not reopened here.
-  if (d.version !== hash(d.byteHash + ':' + documents.EXTRACTOR_VERSION)) return null;
-  let stored;
-  try { stored = JSON.parse(fs.readFileSync(versionPath(workspace, projectId, d.version, '.json'), 'utf8')); } catch { return null; }
-  if (!stored || stored.retryable || !documents.reopenable(stored)) return null;
-  const original = versionPath(workspace, projectId, d.byteHash, '.pdf');
-  if (!fs.existsSync(original)) return null;
-  // The original is read from disk under the lock too, so a large file is in memory only while it is held.
-  const size = (() => { try { return fs.statSync(original).size; } catch { return undefined; } })();
-  return largeDocuments.ifLarge(size, async () => {
-    const bytes = fs.readFileSync(original);
-    if (hash(bytes) !== d.byteHash) return null;
-    return ingest(workspace, projectId, name, bytes, previous, options);
-  }, () => d.byteHash);
-}
 // #1865: what a page's OCR retry came to, as the source record keeps it.
 const RETRY_OUTCOMES = new Set(['recovered', 'empty', 'failed', 'unavailable', 'skipped']);
 function retryRecord(r) {
@@ -168,13 +138,6 @@ function noteText(n) {
     default: return '';
   }
 }
-/** The fields a skipped-source entry carries for a document with notes: the problem without them
- *  (`reasonBase`) and the notes themselves, for the browser to word. {} when there are none. */
-function problemNotes(file) {
-  const list = notes(file);
-  return list.length ? { reasonBase: problem(file, { notes: false }), notes: list } : {};
-}
-
 function failed(previous, name, reason) {
   return { ...previous, name, content: previous?.content || '', document: {
     ...previous?.document, state: 'failed', stale: !!previous?.content, error: reason,
@@ -220,7 +183,10 @@ function readOriginal(workspace, projectId, file) {
 }
 // Called only when this project's source operations are idle. Retain current
 // bytes plus the last readable version for stale fallbacks, not unlimited history.
-function prune(workspace, project) {
+// noevia#2798: `present` ({ names: Set, victims: [] }, when given) is what the caller listed before
+// its marker check (project-operations.cjs): only those names may go, and they are handed back in
+// `victims` for the caller to remove (removeUnlessBusy) instead of removed here.
+function prune(workspace, project, present) {
   const dir = directory(workspace, project.id);
   if (!fs.existsSync(dir)) return;
   const keep = new Set();
@@ -232,7 +198,11 @@ function prune(workspace, project) {
   }
   // #1726: a kept version's figure files (<version>.fig<n>.<ext>) are kept with it.
   const keptFigure = (name) => /^[a-f0-9]{64}\.fig\d{1,3}\.(png|jpg|webp)$/.test(name) && keep.has(name.slice(0, 64) + '.json');
-  for (const name of fs.readdirSync(dir)) if (!keep.has(name) && !keptFigure(name)) fs.rmSync(path.join(dir, name), { force: true });
+  for (const name of fs.readdirSync(dir)) {
+    if (keep.has(name) || keptFigure(name)) continue;
+    if (!present) fs.rmSync(path.join(dir, name), { force: true });
+    else if (present.names.has(name)) present.victims.push(path.join(dir, name));
+  }
 }
 // #1770: whether the stored result for `version` is a transient failure (it is read again next time).
 function retryable(workspace, projectId, version) {
@@ -254,4 +224,4 @@ function noWorse(current, next, nextText) {
   if ((STATE_RANK[next?.state] ?? 0) < (STATE_RANK[current?.state] ?? 0)) return false;
   return readablePages(next) >= readablePages(current);
 }
-module.exports = { retryable, serviceDown, noWorse, ingest, reopenStored, failed, notice, readPages, readOriginal, directory, prune, problem, notes, noteText, problemNotes };
+module.exports = { retryable, serviceDown, noWorse, ingest, failed, notice, readPages, readOriginal, directory, prune, problem, notes, noteText };

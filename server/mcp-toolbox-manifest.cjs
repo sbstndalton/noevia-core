@@ -5,8 +5,9 @@
 // so the manifest is built once from the injected `features`. `mcp-boxes.cjs` binds a box to
 // a discovered server and `index.cjs` gates its writes.
 
-function buildToolboxManifest({ diaryMcpWrite }) {
+function buildToolboxManifest({ diaryMcpWrite, storageTools = false }) {
 if(typeof diaryMcpWrite!=='boolean')throw new TypeError('Captured Diary construction value required');
+if(typeof storageTools!=='boolean')throw new TypeError('storageTools must be a boolean');
 // ── MCP toolboxes (master step 15) ───────────────────────────────────────
 //
 // Curation is by explicit tool NAME, not by app prefix, and that is not
@@ -361,6 +362,24 @@ const MCP_TOOLBOX_MANIFEST = [
     ],
   },
 ];
+  // noevia#2858: the in-app storage file tools' box, after the project documents box, only when the
+  // deployment offers them (NOEVIA_RUST_STORAGE_TOOLS with NOEVIA_RUST_MCP_CALLS; the Rust front answers
+  // them). Pinned to noevia-rs crates/storage-tools by tests/fixtures/storage-tools.v1.json.
+  if (storageTools) {
+    const docs = MCP_TOOLBOX_MANIFEST.findIndex((b) => b.id === 'project-docs');
+    MCP_TOOLBOX_MANIFEST.splice(docs < 0 ? MCP_TOOLBOX_MANIFEST.length : docs + 1, 0, {
+      id: 'storage-files',
+      server: 'noevia',
+      label: 'Storage files',
+      description: 'List, read, find, write and delete files in your connected storage.',
+      tools: [
+        'storage_list_folder', 'storage_read_file', 'storage_find_files',
+        'storage_write_file', 'storage_create_folder', 'storage_delete_file',
+      ],
+      // The three writes are absent, so each one stops at the approval card.
+      reads: ['storage_list_folder', 'storage_read_file', 'storage_find_files'],
+    });
+  }
   return MCP_TOOLBOX_MANIFEST;
 }
 

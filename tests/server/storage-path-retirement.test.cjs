@@ -119,9 +119,9 @@ test('production (Rust) answers every hostile path exactly as the JS rules did, 
 });
 
 test('a path the rules stored (any non-empty answer) reads back as itself', { skip: skipWasm }, () => {
-  // projects.cjs ownsFile requires safeRelativePath(target) === target and project source folders
-  // were saved as the rule's answers: every stored answer must read back as itself. Until #2125 one
-  // quirk broke that: white space was trimmed from the whole value only, so 'a /' was stored as
+  // A file delete's ownership check (once projects.cjs ownsFile, now the Rust front's) requires
+  // safeRelativePath(target) === target, and project source folders were saved as the rule's
+  // answers: every stored answer must read back as itself. Until #2125 one quirk broke that: white space was trimmed from the whole value only, so 'a /' was stored as
   // 'a ', which read back as 'a'. The last segment is now trimmed too, so no answer ends in white
   // space and every answer is stable. (A value stored before the fix still reads back trimmed.)
   let fixed = 0;

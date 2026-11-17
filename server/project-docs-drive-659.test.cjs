@@ -9,7 +9,6 @@ const skipWasm = !require('node:fs').existsSync(process.env.DAV_PARSE_WASM || re
 let ran = 0;
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path'), crypto = require('node:crypto');
 const { EventEmitter } = require('node:events');
-const { applyProjectDocsDefault } = require('./project-docs-default.cjs');
 const { createDriveAccounts } = require('./gdrive-broker.cjs');
 const { startBrokerFixture } = require('./gdrive-broker-fixture.cjs');
 const { createDriveTools } = require('./gdrive-tools.cjs');
@@ -27,57 +26,15 @@ test.before(async () => { google = await startFakeGoogle({ autoApprove: true });
 test.after(async () => { await google.close(); for (const d of temps) fs.rmSync(d, { recursive: true, force: true }); });
 
 // ── (a) Project documents by default for a project with uploads ─────────────────────────────
-const OFFERED = { offered: (id) => ['core', 'project-docs', 'web-search'].includes(id), defaults: ['core'], hadUploads: false };
-
-test('the default toolboxes of a project with an upload include the project edit tools; others keep least privilege', { skip: skipWasm }, () => {
+// The default (the box added once, when uploads first appear in a project) is applied by the Rust
+// front, which takes the uploads, syncs and creates (server-projects source_reply and lifecycle.rs,
+// tested in noevia-rs). What Node still does with it: offer the box the project holds.
+test('a project that holds the project edit tools offers them to the chat loop, the catalogue and the composer', { skip: skipWasm }, () => {
   ran++;
-  const upload = { name: 'notes.md', content: 'Zahl: 1' };
-  const fresh = { id: 'p', toolboxes: ['core'], files: [upload] };
-  assert.equal(applyProjectDocsDefault(fresh, OFFERED), true);
-  assert.deepEqual(fresh.toolboxes, ['core', 'project-docs']);
-  // What the chat loop, the catalogue and the composer all read (#354) now carries the box.
-  assert.deepEqual(selectedToolboxIds({ project: fresh, defaultToolboxes: ['core'], connectorBoxes: new Set(['gdrive']), connected: ['gdrive'] }), ['core', 'project-docs', 'gdrive']);
-
-  const stored = { id: 'p', toolboxes: ['core'], projectFolder: 'noevia projects/P', files: [{ name: 'noevia projects/P/Text/n.md', source: 'noevia projects/P', attachment: { id: 'x' } }] };
-  assert.equal(applyProjectDocsDefault(stored, OFFERED), true, 'an upload in the project folder counts');
-
-  // No files, or only files read from a folder the user attached: nothing added.
-  for (const project of [{ id: 'p', toolboxes: ['core'], files: [] }, { id: 'p', toolboxes: ['core'], projectFolder: 'noevia projects/P', files: [{ name: 'Docs/a.md', source: 'Docs' }] }]) {
-    assert.equal(applyProjectDocsDefault(project, OFFERED), false);
-    assert.deepEqual(project.toolboxes, ['core']);
-    assert.equal(project.docsToolboxDefaulted, undefined);
-  }
-  // Unticked afterwards: the choice stands, the next upload does not add it back.
-  fresh.toolboxes = ['core'];
-  fresh.files.push({ name: 'more.md', content: 'x' });
-  assert.equal(applyProjectDocsDefault(fresh, OFFERED), false);
-  assert.deepEqual(fresh.toolboxes, ['core']);
-  // "No tools" chosen on purpose, and a server without the internal MCP box: left alone.
-  const none = { id: 'p', toolboxes: [], files: [upload] };
-  assert.equal(applyProjectDocsDefault(none, OFFERED), false);
-  assert.deepEqual(none.toolboxes, []);
-  const noBox = { id: 'p', toolboxes: ['core'], files: [upload] };
-  assert.equal(applyProjectDocsDefault(noBox, { ...OFFERED, offered: (id) => id === 'core' }), false);
-  assert.equal(noBox.docsToolboxDefaulted, undefined, 'decided again once the box is offered');
-  // A project predating toolboxes resolves to the defaults, plus the box.
-  const legacy = { id: 'p', files: [upload] };
-  applyProjectDocsDefault(legacy, OFFERED);
-  assert.deepEqual(legacy.toolboxes, ['core', 'project-docs']);
-  // #659 review: only when uploads FIRST appear. A project that already had uploads (maybe with the
-  // box deliberately unticked) is never changed; nor are noevia's internal projects.
-  const existing = { id: 'p', toolboxes: ['core'], files: [upload, { name: 'new.md', content: 'y' }] };
-  assert.equal(applyProjectDocsDefault(existing, { ...OFFERED, hadUploads: true }), false);
-  assert.equal(applyProjectDocsDefault(existing, { offered: OFFERED.offered, defaults: ['core'] }), false, 'hadUploads is required');
-  assert.deepEqual(existing.toolboxes, ['core']);
-  for (const id of ['cowork-chat-context-abc', 'cowork-diary-extras']) {
-    const internal = { id, toolboxes: ['core'], files: [upload] };
-    assert.equal(applyProjectDocsDefault(internal, OFFERED), false, id);
-    assert.deepEqual(internal.toolboxes, ['core']);
-  }
+  const withUpload = { id: 'p', toolboxes: ['core', 'project-docs'], docsToolboxDefaulted: true, files: [{ name: 'notes.md', content: 'Zahl: 1' }] };
+  // What the chat loop, the catalogue and the composer all read (#354) carries the box.
+  assert.deepEqual(selectedToolboxIds({ project: withUpload, defaultToolboxes: ['core'], connectorBoxes: new Set(['gdrive']), connected: ['gdrive'] }), ['core', 'project-docs', 'gdrive']);
 });
-
-// The upload and the sync that applied this default through Node's routes are the Rust front's since #2191 round 8; the default
-// itself is applied there (server-projects source_reply, tested in noevia-rs) and the rule is checked above.
 
 // ── (b)-(d) Google Drive writes ───────────────────────────────────────────────────────────
 const member = { id: 'u-member', role: 'member' };

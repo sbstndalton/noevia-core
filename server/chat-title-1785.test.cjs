@@ -139,9 +139,9 @@ test('#1785: setChatTitle replaces only a derived title, in the signed-in worksp
     ownKeys() { return Reflect.ownKeys(active[field]); },
     getOwnPropertyDescriptor() { return { enumerable: true, configurable: true }; },
   });
-  const store = createProjectStore({ fs, path, reasoningEffort: { validEffort: () => true }, projectAppearance: () => ({}), rag: {}, storageClient: { isBrowsable: () => false },
+  const store = createProjectStore({ fs, path, rag: {}, storageClient: { isBrowsable: () => false },
     documentSources: {}, authService: {}, currentWorkspace: () => active, PROJECTS: view('projects'), FREE_CHATS: view('freeChats'),
-    sanitizeToolboxes: (b) => b, defaultToolboxes: () => ['core'], PROJECT_ROOT_FOLDER: 'root', createProjectFolder: async () => null, projectSweep: { afterDelete: async () => {} } });
+    PROJECT_ROOT_FOLDER: 'root', createProjectFolder: async () => null });
   alice.freeChats.push({ id: 'f1', title: FIRST }, { id: 'f2', title: 'Named by me' });
   alice.projects.push({ id: 'p1', name: 'P', chats: [{ id: 'c1', title: FIRST }] });
   bob.freeChats.push({ id: 'f1', title: FIRST });
@@ -215,9 +215,9 @@ test('#1785 reopen: chatAutoNamed reads the signed-in workspace: derived or miss
   const { createProjectStore } = require('./projects.cjs');
   const ws = { userId: 'alice', dir: fs.mkdtempSync(path.join(os.tmpdir(), 'noevia-1785-auto-')), projects: [{ id: 'p1', chats: [{ id: 'c1', title: FIRST }, { id: 'c2', title: 'Named by me' }] }], freeChats: [{ id: 'f1', title: titles.derivedTitle(FIRST) }],
     saveProjects() {}, saveFreeChats() {} };
-  const store = createProjectStore({ fs, path, reasoningEffort: { validEffort: () => true }, projectAppearance: () => ({}), rag: {}, storageClient: { isBrowsable: () => false },
+  const store = createProjectStore({ fs, path, rag: {}, storageClient: { isBrowsable: () => false },
     documentSources: {}, authService: {}, currentWorkspace: () => ws, PROJECTS: ws.projects, FREE_CHATS: ws.freeChats,
-    sanitizeToolboxes: (b) => b, defaultToolboxes: () => ['core'], PROJECT_ROOT_FOLDER: 'root', createProjectFolder: async () => null, projectSweep: { afterDelete: async () => {} } });
+    PROJECT_ROOT_FOLDER: 'root', createProjectFolder: async () => null });
   try {
     assert.equal(store.chatAutoNamed('p1', 'c1', FIRST), true);
     assert.equal(store.chatAutoNamed('p1', 'c2', FIRST), false, 'a rename wins');

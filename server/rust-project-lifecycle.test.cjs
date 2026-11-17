@@ -39,12 +39,13 @@ test('an owned request is refused with a 503 before its body is read; the rest f
   assert.equal(refuseOwned({ url: '//[', method: 'POST', headers: {} }, {}, { parseRequestUrl, json }), false);
 });
 
-test('the dead Node handlers are gone; the store keeps createProject and deleteProject for its other callers', () => {
-  const routes = ''; assert.equal(fs.existsSync(path.join(__dirname, 'routes', 'projects.cjs')), false, 'no project route file is left (#2191 round 9)');
-  assert.equal(routes.includes("p === '/api/projects' && req.method === 'POST'"), false);
-  assert.equal(routes.includes("projMatch && req.method === 'DELETE'"), false);
+test('the dead Node handlers are gone, and so is the store\'s create and delete chain (R10a)', () => {
+  assert.equal(fs.existsSync(path.join(__dirname, 'routes', 'projects.cjs')), false, 'no project route file is left (#2191 round 9)');
   const store = fs.readFileSync(path.join(__dirname, 'projects.cjs'), 'utf8');
-  assert.ok(store.includes('async function createProject(') && store.includes('function deleteProject('));
+  for (const gone of ['function createProject(', 'function deleteProject(', 'function deleteChat(', 'function deleteFreeChat(', 'function sweepDeletedProject(']) {
+    assert.equal(store.includes(gone), false, gone);
+  }
+  for (const file of ['project-sweep.cjs', 'project-appearance.cjs']) assert.equal(fs.existsSync(path.join(__dirname, file)), false, file);
 });
 
 // ── through the real router ─────────────────────────────────────────────────────

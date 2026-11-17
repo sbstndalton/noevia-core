@@ -48,9 +48,8 @@ function harness({ projects = [], free = [], rag = {} } = {}) {
   const ragDeletes = [];
   const ragImpl = { deleteProjectFile: (pid, name) => ragDeletes.push(`${pid}/${name}`), indexProjectFile: async () => ({ ok: true, embedded: 0, stored: 0 }), ...rag };
   const store = createProjectStore({
-    fs, path, currentWorkspace, PROJECTS, FREE_CHATS, sanitizeToolboxes: () => null, defaultToolboxes: () => ['core'],
-    reasoningEffort: {}, projectAppearance: () => ({}), rag: ragImpl, storageClient: { isBrowsable: () => false }, documentSources: { prune() {}, directory: (w, id) => path.join(w.dir, 'docs', id) },
-    authService: { getStorage: () => ({ kind: 'local' }) }, PROJECT_ROOT_FOLDER: 'Projects', createProjectFolder: async () => null, projectSweep: { afterDelete: async () => [] },
+    fs, path, currentWorkspace, PROJECTS, FREE_CHATS, rag: ragImpl, storageClient: { isBrowsable: () => false }, documentSources: { prune() {}, directory: (w, id) => path.join(w.dir, 'docs', id) },
+    authService: { getStorage: () => ({ kind: 'local' }) }, PROJECT_ROOT_FOLDER: 'Projects', createProjectFolder: async () => null,
   });
   const chatRoutes = createChatListRoutes({ json: http.json, readBody: http.readBody, currentWorkspace, PROJECTS, FREE_CHATS, diaryExtras: { internalProject: () => false }, crypto: require('node:crypto'),
     STORED_HISTORY_BYTES: 1, STORED_HISTORY_CAP: 1, chatLists: () => ({ freeChats: [], projects: [] }), removeChat: () => false, store });
@@ -85,33 +84,9 @@ const history = (h, id) => path.join(h.dir, `history-${id}.json`);
 const tombstones = (h) => { try { return JSON.parse(fs.readFileSync(path.join(h.dir, 'deleted-chats.json'), 'utf8')); } catch { return []; } };
 
 // #1071 slice 6: a chat's delete is the Rust store's one operation (its own tests cover the list
-// save failing after the tombstone, which takes it back). Node's own deletes (the retention sweep)
-// call it and keep its error; Node's routes no longer answer the delete.
+// save failing after the tombstone, which takes it back, and a busy store). Node's routes no longer
+// answer the delete, and Node's project store has no delete of its own any more (R10a).
 const asUser = (h, fn) => h.scope.run({ workspace: h.wsStore.get(USER) }, fn);
-
-test('#1914/#1071: a busy store rejects Node\'s chat delete with PROJECTS_BUSY and Node changes nothing', async () => {
-  const h = harness({ projects: [{ id: 'p1', name: 'P', chats: [{ id: 'c1', title: 'T' }], instructionSkills: {} }], free: [{ id: 'f1', title: 'F', updatedAt: 1 }] });
-  fs.writeFileSync(history(h, 'c1'), '[{"role":"user","content":"synthetic"}]');
-  fs.writeFileSync(history(h, 'f1'), '[]');
-  const real = h.stub.chatDelete;
-  h.stub.chatDelete = async () => { throw psc.busy(); };
-  await assert.rejects(asUser(h, () => h.store.deleteChat('p1', 'c1')), (e) => e.code === 'PROJECTS_BUSY' && e.status === 503);
-  await assert.rejects(asUser(h, () => h.store.deleteFreeChat('f1')), (e) => e.code === 'PROJECTS_BUSY');
-  assert.ok(fs.existsSync(history(h, 'c1')) && fs.existsSync(history(h, 'f1')), 'the transcripts are still there');
-  assert.deepEqual(tombstones(h), []);
-  assert.deepEqual(h.wsStore.get(USER).projects[0].chats.map((c) => c.id), ['c1']);
-  assert.deepEqual(h.wsStore.get(USER).freeChats.map((c) => c.id), ['f1']);
-  // The control: with the store answering, the store removes it all and Node's view follows.
-  h.stub.chatDelete = real;
-  const writesBefore = [...h.stub.writes];
-  assert.equal(await asUser(h, () => h.store.deleteChat('p1', 'c1')), true);
-  assert.equal(await asUser(h, () => h.store.deleteFreeChat('f1')), true);
-  assert.ok(!fs.existsSync(history(h, 'c1')) && !fs.existsSync(history(h, 'f1')));
-  assert.deepEqual(tombstones(h), ['c1', 'f1']);
-  assert.deepEqual(h.wsStore.get(USER).projects[0].chats, []);
-  assert.deepEqual(h.wsStore.get(USER).freeChats, []);
-  assert.deepEqual(h.stub.writes, writesBefore, 'Node wrote neither list itself: the store did');
-});
 
 test('#1071 slice 6: Node\'s routes no longer answer a chat\'s delete', async () => {
   const h = harness({ projects: [{ id: 'p1', name: 'P', chats: [{ id: 'c1', title: 'T' }], instructionSkills: {} }], free: [{ id: 'f1', title: 'F', updatedAt: 1 }] });
@@ -125,7 +100,7 @@ test('#1071 slice 6: Node\'s routes no longer answer a chat\'s delete', async ()
 });
 
 // #1914 for a project's DELETE moved with the route (#2191 round 2): noevia-rs tests/project_lifecycle.rs
-// `a_failed_save_removes_nothing`. The store's deleteProject (a chat's attachments project) keeps it here.
+// `a_failed_save_removes_nothing`.
 test('#1915: a separately queued save of the other file behind a failed one never writes', async () => {
   const h = harness({ projects: [{ id: 'p1', chats: [], instructionSkills: {} }] });
   h.state.fail = (file) => file === 'projects.json';

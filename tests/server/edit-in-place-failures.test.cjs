@@ -56,7 +56,7 @@ function makeStore({ connection, handler }) {
     fs, path, PROJECTS, FREE_CHATS: [], currentWorkspace: () => workspace, storageClient,
     rag: { deleteProjectFile() {}, indexProjectFile() {}, index() {} },
     authService: { getStorage: () => connection }, documentSources: { prune() {}, directory: () => dir },
-    PROJECT_ROOT_FOLDER: 'Projects', projectSweep: { afterDelete: async () => {} },
+    PROJECT_ROOT_FOLDER: 'Projects',
   });
   return { store, project, run: () => store.writeProjectTextFile(project, 'notes.md', 'hello edited', { expectName: STORED, expectContent: 'hello', expectAttachment: sha('hello') }) };
 }

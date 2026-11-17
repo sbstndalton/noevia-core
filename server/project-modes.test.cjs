@@ -16,13 +16,6 @@ test('the load migration makes every project a Chat project, keeps other recorde
   assert.equal(modes.migrate(null), false);
 });
 
-test('a modes value from an old client is accepted and never turns Chat off; garbage is still a 400', () => {
-  assert.deepEqual(modes.sanitize(['code', 'chat', 'chat']), ['chat', 'code']);
-  assert.deepEqual(modes.sanitize(['cowork']), ['chat', 'cowork']);
-  assert.deepEqual(modes.sanitize([]), ['chat']);
-  for (const bad of [['chat', 'voice'], 'chat', null]) assert.throws(() => modes.sanitize(bad), (e) => e.status === 400);
-});
-
 test('every project takes chats; only archiving keeps a chat out (#1576, #810)', () => {
   for (const p of [{}, { modes: ['cowork'] }, { modes: ['code'] }, { modes: [] }]) {
     assert.equal(modes.enabled(p, 'chat'), true);

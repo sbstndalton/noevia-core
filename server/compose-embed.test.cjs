@@ -5,13 +5,13 @@
 //
 // There is no YAML parser in this project's dependencies, so rather than pull
 // one in (or rely on ad hoc regexes across the whole file), this walks the
-// file by indentation the same way compose-env-keys.cjs does: two-space
+// file by indentation the same way tests/server/compose-env-keys.cjs does: two-space
 // top-level service names, four-space keys inside a service body.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { composeEnvKeys } = require('./compose-env-keys.cjs');
+const { composeEnvKeys } = require('../tests/server/compose-env-keys.cjs');
 
 const root = path.resolve(__dirname, '../../..');
 const overlayPath = path.join(root, 'compose.embed.yaml');

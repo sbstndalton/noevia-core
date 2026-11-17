@@ -1,8 +1,9 @@
 'use strict';
 // #687: a text file added in the Create-project dialog can be edited in place. With storage
-// connected the dialog's files are stored like any upload (in the project folder); a project made
-// before that fix (a plain-named copy kept by noevia, a reserved folder, no project folder) has the
-// file moved into the folder on its first approved edit, at the path the approval card shows. The
+// connected the dialog's files are stored like any upload (in the project folder): that is the Rust
+// front's create since #2191 (noevia-rs tests/project_lifecycle.rs). A project made before that fix
+// (a plain-named copy kept by noevia, a reserved folder, no project folder) has the file moved into
+// the folder on its first approved edit, at the path the approval card shows. The
 // #648 safety stays: the card shows the resolved path, the call is pinned to it, nothing is written
 // anywhere else, and an existing file in storage is never overwritten. Real project store, tools,
 // token path and chat loop; fake storage, RAG and model. Synthetic projects and text only.
@@ -76,16 +77,12 @@ function world(t) {
   };
   const store = createProjectStore({
     fs, path,
-    reasoningEffort: { validEffort: () => true },
-    projectAppearance: () => ({ icon: 'folder' }),
     rag: { indexProjectFile: async (...args) => { indexed.push(args); return { ok: true, stored: 1, embedded: 1 }; }, deleteProjectFile: (...args) => unindexed.push(args) },
     storageClient,
     documentSources: { prune() {}, directory: () => path.join(dir, 'docs') },
     authService: { getStorage: () => storage.conn() },
     currentWorkspace: () => workspace,
     PROJECTS: workspace.projects, FREE_CHATS: workspace.freeChats,
-    sanitizeToolboxes: (boxes) => (Array.isArray(boxes) ? boxes : null),
-    defaultToolboxes: () => ['core'],
     PROJECT_ROOT_FOLDER: ROOT,
     // Like project-folders.cjs: the reserved path unless MKCOL finds it taken, then "Name (2)".
     createProjectFolder: async (_s, _c, root, project) => {
@@ -94,7 +91,6 @@ function world(t) {
       const base = project.reservedFolder || `${root}/${project.name}`;
       return storage.takenFolders.has(base) ? `${base} (2)` : base;
     },
-    projectSweep: { afterDelete: async () => {} },
   });
   const tools = createInternalTools({
     getProject: store.getProject, diary: async () => ({}),
@@ -130,13 +126,8 @@ function world(t) {
   });
   const asUser = (fn) => scope.run({ workspace, authn: { user: { id: 'user-a' } } }, fn);
 
-  async function project(name, uploads = {}) {
-    const p = await store.createProject({ name });
-    for (const [base, text] of Object.entries(uploads)) await store.writeProjectTextFile(p, base, text);
-    return p;
-  }
   const ctxFor = (p, stored) => ({ userId: 'user-a', projectId: p.id, ...(stored ? { editTarget: targetDigest(stored) } : {}) });
-  return { workspace, storage, store, tools, indexed, unindexed, scope, executeToolCall, asUser, tokens, project, ctxFor, isWriteTool, dir };
+  return { workspace, storage, store, tools, indexed, unindexed, scope, executeToolCall, asUser, tokens, ctxFor, isWriteTool, dir };
 }
 
 
@@ -199,67 +190,6 @@ function legacyProject(w, name = 'qa-687-project', file = 'qa-687-notes.md', con
 // A token for an approved edit: a move into the folder is bound to the storage account as well.
 const ctx = (w, p, target, account = w.storage.account()) => ({ userId: 'user-a', projectId: p.id, editTarget: targetDigest(target, target.includes('/') ? account : null) });
 
-test('create with files, storage connected: the file is stored in the project folder like an upload', async (t) => {
-  const w = world(t);
-  const p = await w.store.createProject({ name: 'Trip', files: [{ name: 'qa-687-notes.md', content: NOTES }] });
-  const stored = `${ROOT}/${p.id}/Text/qa-687-notes.md`;
-  assert.equal(p.projectFolder, `${ROOT}/${p.id}`, 'the folder is keyed by the project id, not its name (#1458)');
-  assert.deepEqual(p.sourceFolders, [p.projectFolder]);
-  assert.equal(p.files.length, 1);
-  assert.equal(p.files[0].name, stored);
-  assert.equal(p.files[0].source, p.projectFolder);
-  assert.equal(p.files[0].attachment.state, 'ready');
-  assert.equal(w.storage.objects.get(stored), NOTES);
-  assert.deepEqual(w.storage.writeCalls.map((c) => c.path), [stored]);
-  assert.ok(w.indexed.some((a) => a[1] === stored), 'indexed under its stored name');
-  assert.ok(!w.indexed.some((a) => a[1] === 'qa-687-notes.md'), 'never indexed under the plain name');
-  assert.equal(resolveEditTarget(p, JSON.stringify({ name: 'qa-687-notes.md' }), { storageAccount: 'acct' }).path, stored);
-});
-
-test('create with files, then append: edited in place with If-Match, the card path is the stored path', async (t) => {
-  const w = world(t);
-  const p = await w.store.createProject({ name: 'Trip', files: [{ name: 'qa-687-notes.md', content: NOTES }] });
-  const stored = `${ROOT}/${p.id}/Text/qa-687-notes.md`;
-  const r = await chat(t, w, p, { rounds: [{ tool: 'project_append_file', args: { name: 'qa-687-notes.md', text: 'Zusatz: 687' } }] });
-  assert.equal(r.pending.length, 1);
-  assert.equal(r.pending[0].target, stored, 'the card shows the storage path, not the bare name');
-  assert.match(r.results[0].text, new RegExp(`^Appended 11 chars to "${stored}"`));
-  assert.equal(w.storage.objects.get(stored), `${NOTES}Zusatz: 687`);
-  const put = w.storage.writeCalls.at(-1);
-  assert.equal(put.path, stored);
-  assert.ok(put.ifMatch, 'a conditional write on the ETag it read');
-  assert.equal(p.files.length, 1);
-});
-
-test('create with files, storage not connected: kept in noevia and edited under the plain name', async (t) => {
-  const w = world(t);
-  w.storage.connected = false;
-  const p = await w.store.createProject({ name: 'Local', files: [{ name: 'notes.md', content: 'a\n' }] });
-  assert.equal(p.projectFolder, undefined);
-  assert.deepEqual(p.files.map((f) => f.name), ['notes.md']);
-  assert.equal(w.storage.folderCreations.length, 0);
-  const r = await chat(t, w, p, { rounds: [{ tool: 'project_append_file', args: { name: 'notes.md', text: 'b' } }] });
-  assert.equal(r.pending[0].target, 'notes.md');
-  assert.match(r.results[0].text, /^Appended 1 chars to "notes.md"/);
-  assert.equal(p.files.find((f) => f.name === 'notes.md').content, 'a\nb');
-  assert.deepEqual(w.storage.writeCalls, []);
-});
-
-test('create with files, storage failing: the project is still created and the file kept in noevia', async (t) => {
-  const w = world(t);
-  w.storage.failWrites = true;
-  const p = await w.store.createProject({ name: 'Flaky', files: [{ name: 'notes.md', content: 'a\n' }] });
-  assert.ok(w.store.getProject(p.id));
-  assert.deepEqual(p.files.map((f) => f.name), ['notes.md']);
-  assert.equal(p.files[0].content, 'a\n');
-  // Folder creation failing is the same: created, kept.
-  const w2 = world(t);
-  w2.storage.folderFails = true;
-  const q = await w2.store.createProject({ name: 'NoFolder', files: [{ name: 'notes.md', content: 'a\n' }] });
-  assert.deepEqual(q.files.map((f) => f.name), ['notes.md']);
-  assert.equal(q.projectFolder, undefined);
-});
-
 test('an existing affected project: the first edit moves the file into the folder shown on the card', async (t) => {
   const w = world(t);
   const p = legacyProject(w);
@@ -283,6 +213,19 @@ test('an existing affected project: the first edit moves the file into the folde
   assert.equal(again.pending[0].target, target);
   assert.ok(w.storage.writeCalls.at(-1).ifMatch);
   assert.equal(w.storage.objects.get(target), `${NOTES}Zusatz: r16`);
+});
+
+test('noevia#2624: the adopt that creates the folder drops the plain copy even when that save handed back new file objects', async (t) => {
+  const w = world(t);
+  const p = legacyProject(w);
+  // The project store's merge replaces the file objects on every save.
+  w.workspace.saveProjects = () => { for (const q of w.workspace.projects) if (q && Array.isArray(q.files)) q.files = q.files.map((f) => (f && typeof f === 'object' ? { ...f } : f)); };
+  const target = `${ROOT}/qa-687-project/Text/qa-687-notes.md`;
+  await w.store.writeProjectTextFile(p, 'qa-687-notes.md', `${NOTES}Zusatz: r15`, { expectName: 'qa-687-notes.md', expectContent: NOTES, expectAttachment: null, adoptTo: target, adoptAccount: w.storage.account() });
+  assert.equal(p.projectFolder, `${ROOT}/qa-687-project`, 'the folder was made by this edit');
+  assert.deepEqual(p.files.map((f) => f.name), [target], 'the plain-named copy is gone');
+  await new Promise((r) => setImmediate(r));
+  assert.ok(w.unindexed.some((a) => a[0] === p.id && a[1] === 'qa-687-notes.md'), 'the plain name leaves the index');
 });
 
 test('an existing affected project whose reserved folder is taken: refused, nothing written, next card shows the real folder', async (t) => {
@@ -346,9 +289,14 @@ test('an existing affected project: storage state changing between the card and 
 
 test('the refusal stays when the destination genuinely differs from the stored file', async (t) => {
   const w = world(t);
-  // A connected upload moved away from the upload path: never rewritten at the upload path.
-  const p = await w.store.createProject({ name: 'Trip', files: [{ name: 'notes.md', content: 'a\n' }] });
+  // A connected upload moved away from the upload path: never rewritten at the upload path. The project
+  // as the front's create stores it (its folder reserved under its id), then its first upload.
+  const p = { id: 'proj-qa-687-trip', name: 'Trip', pinned: false, archived: false, sourceFolders: [], routing: 'auto', modes: ['chat'],
+    toolboxes: ['core', 'project-docs'], chats: [], memories: [], createdAt: 1, updatedAt: 1, reservedFolder: `${ROOT}/proj-qa-687-trip`, files: [] };
+  w.workspace.projects.unshift(p);
+  await w.store.writeProjectTextFile(p, 'notes.md', 'a\n');
   const stored = `${ROOT}/${p.id}/Text/notes.md`;
+  assert.equal(p.files[0].name, stored);
   await assert.rejects(w.store.writeProjectTextFile(p, 'other.md', 'x', { expectName: stored, expectContent: 'a\n', expectAttachment: p.files[0].attachment.id }),
     new RegExp(`saving now would write "${ROOT}/${p.id}/Text/other\\.md" instead of editing "${ROOT}/${p.id}/Text/notes\\.md" in place; nothing was saved`));
   // A plain-named file with a separate stored file already at its destination: refused at the card.
@@ -361,7 +309,7 @@ test('the refusal stays when the destination genuinely differs from the stored f
   const r = legacyProject(w, 'NoReservation');
   delete r.reservedFolder;
   assert.match(resolveEditTarget(r, JSON.stringify({ name: 'qa-687-notes.md' }), { storageAccount: 'acct' }).error, /has no storage folder yet/);
-  assert.deepEqual(w.storage.writeCalls.map((c) => c.path), [stored], 'only the create-time store');
+  assert.deepEqual(w.storage.writeCalls.map((c) => c.path), [stored], 'only the first upload');
 });
 
 test('tenant scope: another account\'s affected project is not reachable', async (t) => {
@@ -404,35 +352,3 @@ test('an existing affected project: storage reconnected to another account after
   assert.deepEqual(w2.storage.writeCalls, []);
 });
 
-test('create-time storing is create-only: a case-variant name on case-insensitive storage stays in noevia', async (t) => {
-  const w = world(t);
-  w.storage.caseInsensitive = true;
-  const p = await w.store.createProject({ name: 'Case', files: [{ name: 'Notes.md', content: 'first\n' }, { name: 'notes.md', content: 'second\n' }] });
-  const upper = `${ROOT}/${p.id}/Text/Notes.md`;
-  assert.equal(w.storage.objects.get(upper), 'first\n', 'the first file is not overwritten');
-  assert.deepEqual(w.storage.writeCalls.map((c) => c.ifNoneMatch), ['*', '*'], 'every create-time PUT is create-only');
-  assert.deepEqual(p.files.map((f) => f.name), [upper, 'notes.md'], 'the refused one stays in noevia');
-  assert.equal(p.files[1].content, 'second\n');
-  // A file already in the folder (an upload that landed first) is not replaced either.
-  const w2 = world(t);
-  t.mock.method(Date, 'now', () => 1234); t.mock.method(Math, 'random', () => 0.5); // a known project id: proj-1234-i
-  w2.storage.put(`${ROOT}/proj-1234-i/Text/a.md`, 'already there\n');
-  const q = await w2.store.createProject({ name: 'Pre', files: [{ name: 'a.md', content: 'dialog\n' }] });
-  assert.equal(w2.storage.objects.get(`${ROOT}/proj-1234-i/Text/a.md`), 'already there\n');
-  assert.deepEqual(q.files.map((f) => f.name), ['a.md']);
-});
-
-test('create-time storing makes no folder when no file will be stored (#589)', async (t) => {
-  const w = world(t);
-  const p = await w.store.createProject({ name: 'Nothing', files: [{ name: 'empty.md', content: '' }, { name: 'bad\u0001name.md', content: 'x' }, { name: 'image.png', content: 'x' }] });
-  assert.equal(w.storage.folderCreations.length, 0, 'no folder created');
-  assert.equal(p.projectFolder, undefined);
-  assert.deepEqual(p.sourceFolders, []);
-  assert.deepEqual(w.storage.writeCalls, []);
-  assert.equal(p.files.length, 3, 'the files stay in noevia');
-  // One storable file among them: the folder is made and only that file stored.
-  const q = await w.store.createProject({ name: 'Some', files: [{ name: 'empty.md', content: '' }, { name: 'ok.md', content: 'ok\n' }] });
-  assert.equal(q.projectFolder, `${ROOT}/${q.id}`);
-  assert.deepEqual(w.storage.writeCalls.map((c) => c.path), [`${ROOT}/${q.id}/Text/ok.md`]);
-  assert.deepEqual(q.files.map((f) => f.name), ['empty.md', `${ROOT}/${q.id}/Text/ok.md`]);
-});

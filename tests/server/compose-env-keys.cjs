@@ -1,6 +1,8 @@
 // Pull the env-var NAMES a Compose service declares out of a compose file, by
-// text rather than by parsing YAML: this runs inside the web image, which has
-// no YAML dependency, and the shape we care about is two fixed indent levels.
+// text rather than by parsing YAML: the server tests have no YAML dependency,
+// and the shape we care about is two fixed indent levels. A test helper only
+// (deployment-config.test.cjs, compose-embed.test.cjs); nothing in the server
+// requires it, so it lives here rather than in server/.
 //
 // Names only, never values. `TAVILY_API_KEY` is a key name and safe to print;
 // its value is a secret and is never read here.

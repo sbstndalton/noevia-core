@@ -1,6 +1,7 @@
 These are test-only copies of the pre-port Node worker implementations from Core
 `9bb163f`, retained for differential fixtures and historical worker tests. Only
-relative import paths changed. Production server modules never import this folder.
+relative import paths changed, and `projects.cjs` lost its create chain (createProject,
+storeCreateFiles), which no test called, when its server helpers were removed (R10a). Production server modules never import this folder.
 
 `generate-fixture.cjs` generates the committed synthetic candidate,
 progress-window and settings fixture (`fixtures/media-u2-node.json`, copied byte for byte

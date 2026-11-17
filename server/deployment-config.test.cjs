@@ -3,7 +3,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { composeEnvKeys } = require('./compose-env-keys.cjs');
+const { composeEnvKeys } = require('../tests/server/compose-env-keys.cjs');
 
 test('both diary compose definitions pass through TZ with the documented default', () => {
   const root = path.resolve(__dirname, '../../..');
@@ -51,7 +51,7 @@ test('both web compose definitions pass through an identical env-key set', () =>
 
 // The preflight drift check runs on the Docker host, where the repo may not be
 // present, so it reads the expected names from a shipped file. Regenerate with
-// `node -e` against compose-env-keys.cjs if this fails.
+// `node -e` against tests/server/compose-env-keys.cjs if this fails.
 test('the preflight expected-key list matches compose.yaml', () => {
   const root = path.resolve(__dirname, '../../..');
   const shipped = fs.readFileSync(path.join(root, 'deploy/preflight/web-env-keys.txt'), 'utf8')

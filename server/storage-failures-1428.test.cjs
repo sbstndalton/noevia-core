@@ -6,7 +6,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const storageClient = require('./storage-client.cjs');
-const { createStorageLatch } = require('./storage-latch.cjs');
 
 const CONN = { kind: 'webdav', baseUrl: 'https://cloud.example.test/remote.php/dav/files/alice', username: 'alice', secret: 'synthetic-app-password', corpusRoot: 'Diary' };
 
@@ -51,9 +50,3 @@ test('#1428: a timed-out request and an unreachable server are their own failure
   t.mock.restoreAll();
 });
 
-test('#1428: the latch never stores the app password, and a changed password is a different connection', () => {
-  const latch = createStorageLatch({ now: () => 0 });
-  const a = latch.fingerprintOf(CONN);
-  assert.equal(a.includes(CONN.secret), false);
-  assert.notEqual(a, latch.fingerprintOf({ ...CONN, secret: 'other' }));
-});

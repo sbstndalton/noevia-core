@@ -308,118 +308,8 @@ function createProjectStore({
     });
   }
 
-  // Creates, saves and indexes a project from a create request body. Throws { status: 400 } on
-  // invalid input. Shared by POST /api/projects and conversation import.
-  async function createProject(body) {
-    if (body.reasoningEffort !== undefined && !reasoningEffort.validEffort(body.reasoningEffort)) throw Object.assign(Error('Invalid reasoning effort'), { status: 400 });
-    const name = String(body.name || '').trim().slice(0, PROJECT_NAME_MAX_LENGTH);
-    if (!name) throw Object.assign(Error('name required'), { status: 400 });
-    let modes = ['chat'];
-    if (body.modes !== undefined) { try { modes = require('../../../server/project-modes.cjs').sanitize(body.modes); } catch (e) { throw Object.assign(Error(e.message), { status: 400 }); } }
-    let appearance;
-    try { appearance = projectAppearance(body); } catch (e) { throw Object.assign(Error(e.message), { status: 400 }); }
-    const project = {
-      ...appearance,
-      id: `proj-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-      name,
-      goal: String(body.goal || '').slice(0, 2000),
-      instructions: String(body.instructions || '').slice(0, 8000),
-      pinned: false,
-      archived: false,
-      sourceFolders: [],
-      memories: [],
-      files: Array.isArray(body.files)
-        ? body.files
-            .filter((f) => f && typeof f.name === 'string' && typeof f.content === 'string')
-            .slice(0, 20)
-            .map((f) => ({ name: f.name.slice(0, 200), content: f.content.slice(0, 200000) }))
-        : [],
-      model: typeof body.model === 'string' && body.model ? body.model : undefined,
-      provider: typeof body.provider === 'string' && body.provider ? body.provider : undefined,
-      reasoningEffort: body.reasoningEffort,
-      // Explicit choice, else the user's default (Models → Routing), else Auto (the user's call,
-      // 2026-09-21). Unconfigured Auto uses the project model.
-      routing: body.routing === 'manual' || body.routing === 'auto' ? body.routing : currentWorkspace()?.preferences?.defaultRouting === 'manual' ? 'manual' : 'auto',
-      modes,
-      toolboxes: sanitizeToolboxes(body.toolboxes) || [...defaultToolboxes()], // step 14: core only by default
-      // #1522: Automatic unless the request chose Manual. Without this the stored list alone reads as Manual.
-      toolsMode: require('../../../server/tools-mode.cjs').initialToolsMode(body),
-      // (files normalization below is shared with the config route's RAG bookkeeping)
-      chats: [],
-      createdAt: Date.now(),
-      updatedAt: Date.now(),
-    };
-    // Files sent with the create call are uploads: the Project documents box comes with them
-    // (#659), unless the caller chose the toolboxes itself.
-    if (!Array.isArray(body.toolboxes)) {
-      require('../../../server/project-docs-default.cjs').applyProjectDocsDefault(project, {
-        offered: (id) => (sanitizeToolboxes([id]) || []).includes(id), defaults: defaultToolboxes(), hadUploads: false });
-    }
-    // Reserve (name, never create) the unique folder path now so same-named projects stay distinct.
-    try {
-      const conn = authService.getStorage(currentWorkspace().userId, true);
-      if (storageClient.isBrowsable(conn)) project.reservedFolder = require('../../../server/project-folders.cjs').reserveProjectFolder(conn, PROJECT_ROOT_FOLDER, project, PROJECTS);
-    } catch { /* no storage: the first upload allocates */ }
-    // The project's own storage folder is NOT created here (#589). Every upload path creates it on
-    // the first upload (ensureProjectFolder) and attaches it as a source at that moment, so a
-    // project that never receives a file leaves nothing behind in the user's storage.
-    PROJECTS.unshift(project);
-    saveProjects(PROJECTS);
-    // #687: files that arrived with the create call are stored like any upload when storage is
-    // connected: in the project's folder (created now, since there is a file for it), as real files.
-    // Otherwise, or if storage fails, they stay as noevia's own plain-named copies; the first edit
-    // of one moves it into the folder (writeProjectTextFile's adoptTo).
-    if (project.files.length) await storeCreateFiles(project);
-    // Index any files that arrived with the create call (same RAG bookkeeping
-    // as the config route).
-    for (const f of project.files) {
-      indexSource(project, f);
-    }
-    return project;
-  }
-
-  async function storeCreateFiles(project) {
-    let connection;
-    try { connection = authService.getStorage(currentWorkspace().userId, true); } catch { return; }
-    if (!storageClient.isBrowsable(connection)) return;
-    const uploads = require('../../../server/uploads.cjs');
-    try {
-      await withSourceLock(project, async () => {
-        if (getProject(project.id) !== project) return;
-        // Only files that will actually be stored: no folder is created for nothing (#589).
-        const storable = (f) => {
-          if (f.source || f.attachment || f.name.includes('/') || uploads.classify(f.name) !== 'Text') return false;
-          try { uploads.validate(f.name, Buffer.from(f.content, 'utf8')); return true; } catch { return false; }
-        };
-        const pending = project.files.filter(storable);
-        if (!pending.length) return;
-        if (!project.projectFolder) {
-          const folder = await ensureProjectFolder(project);
-          if (!folder) return;
-          project.projectFolder = folder;
-          project.sourceFolders = [...new Set([...(project.sourceFolders || []), folder])];
-          saveProjects(PROJECTS);
-        }
-        for (const inline of pending) {
-          let file;
-          try {
-            // Create-only: on case-insensitive storage a case-variant name (or an upload landing
-            // meanwhile) must not replace a file already there; this one then stays in noevia.
-            file = await uploads.ingest(currentWorkspace(), project, inline.name, Buffer.from(inline.content, 'utf8'), { connection, storageImpl: storageClient, ifNoneMatch: '*' });
-          } catch (err) {
-            console.warn(`[projects] could not store a file of new project ${project.id} in storage; it stays in noevia: ${String((err && err.message) || err)}`);
-            continue;
-          }
-          if (getProject(project.id) !== project) return;
-          project.files = project.files.filter((f) => f === inline || f.name !== file.name).map((f) => (f === inline ? file : f));
-        }
-        project.updatedAt = Date.now();
-        saveProjects(PROJECTS);
-      });
-    } catch (err) {
-      console.warn(`[projects] storing the files of new project ${project.id} failed; they stay in noevia: ${String((err && err.message) || err)}`);
-    }
-  }
+  // createProject and storeCreateFiles (the create chain) were dropped from this copy with their server
+  // helpers (R10a): no test or fixture generator calls them; the create is the Rust front's.
 
   // ── History reads (JSON per space; the Rust store writes it) ───────────────
 
@@ -855,7 +745,7 @@ function createProjectStore({
 
   return {
     refreshDocumentFigures, completeUploadedDocument,
-    saveProjects, whenSaved, getProject, sanitizeChats, loadChats, saveChats, chatIdsElsewhere, deleteChat, purgeProjectChats, saveFreeChats, deleteFreeChat, setChatFlags, setChatTitle, chatAutoNamed, createProject,
+    saveProjects, whenSaved, getProject, sanitizeChats, loadChats, saveChats, chatIdsElsewhere, deleteChat, purgeProjectChats, saveFreeChats, deleteFreeChat, setChatFlags, setChatTitle, chatAutoNamed,
     deleteProject, removeChatAttachments,
     historyPath, readHistory,
     ownsFile, ensureProjectFolder, ensureProjectFolderDetailed, withSourceLock, pruneDocuments, writeProjectTextFile, sweepDeletedProject, indexSource,

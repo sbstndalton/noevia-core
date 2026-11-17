@@ -1,6 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { projectFolderName, createProjectFolder, reserveProjectFolder } = require('../../server/project-folders.cjs');
+const { projectFolderName, createProjectFolder } = require('../../server/project-folders.cjs');
 
 test('project folder names sanitize separators and traversal', () => {
   assert.equal(projectFolderName('Random questions'), 'Random questions');
@@ -47,13 +47,9 @@ test('concurrent first uploads into one project share a single folder allocation
   assert.deepEqual(calls,['projects','projects/proj-same']);
 });
 
-test('reserved folders are distinct without creating anything, and the first upload creates exactly the reserved path (#589)', async () => {
-  const projects = [];
-  const mk = (id) => { const p = { id, name: 'Design' }; p.reservedFolder = reserveProjectFolder({ kind: 'webdav' }, 'root', p, projects); projects.push(p); return p; };
-  const [a, b] = [mk('a'), mk('b')];
-  assert.deepEqual([a.reservedFolder, b.reservedFolder], ['root/a', 'root/b']);
-  // A stored path that collides (an older project holding it) still gets the next free number.
-  assert.equal(reserveProjectFolder({ kind: 'webdav' }, 'root', { id: 'a', name: 'Other' }, [{ id: 'z', projectFolder: 'root/a' }]), 'root/a (2)');
+test('the first upload creates exactly the reserved path (#589)', async () => {
+  // The reservation itself is made by the Rust front's create (server-projects lifecycle.rs reserve).
+  const b = { id: 'b', name: 'Design', reservedFolder: 'root/b' };
   const made = [];
   const storage = { async createFolder(_c, f) { made.push(f); return { existed: false }; } };
   assert.equal(await createProjectFolder(storage, { kind: 'webdav' }, 'root', b), 'root/b');
@@ -84,7 +80,7 @@ test('two long ids sharing their first 80 characters no longer share a folder ke
   assert.equal(projectFolderKey({ id: 'chat-context-'.padEnd(90, 'c') }), 'chat-context-cccccccccccccccccccccccccccccccccccccccccccccccccccccc-7912f25b6e6e');
   const s3 = {createFolder(){throw Error('must not call');}};
   assert.notEqual(await createProjectFolder(s3, { kind: 's3' }, 'projects', { id: common + '-one' }), await createProjectFolder(s3, { kind: 's3' }, 'projects', { id: common + '-two' }));
-  assert.equal(reserveProjectFolder({ kind: 's3' }, 'projects', { id: common + '-one' }, []), `projects/${a}`);
+  assert.equal(await createProjectFolder(s3, { kind: 's3' }, 'projects', { id: common + '-one' }), `projects/${a}`);
 });
 test('an S3 project reserved under the old truncated key keeps that prefix on its first upload (#1653)', async () => {
   const common = 'chat-context-'.padEnd(80, 'c');

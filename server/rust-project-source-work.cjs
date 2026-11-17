@@ -16,9 +16,9 @@
 // refused before authentication, whoever asks and whatever the query, and no second process can write the
 // same source. Every other method of the paths falls through as before.
 //
-// What Node still reads of what the front does: the storage latch (UI_DATA_DIR/storage-latch.db, shared
-// with the front: storage-latch.cjs) and the running file operations (users/<id>/source-file-ops.json,
-// re-read: rust-source-ops.cjs).
+// What Node still reads of what the front does: the running file operations (users/<id>/source-file-ops.json,
+// re-read: rust-source-ops.cjs). The storage latch (UI_DATA_DIR/storage-latch.db) is the front's alone since
+// Node's unread copy went (R10a).
 //
 // METHOD path-pattern in routes.toml's spelling, for noevia's deploy/tools/assemble-release.sh.
 const OWNED_ROUTES = Object.freeze(new Set([

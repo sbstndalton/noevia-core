@@ -42,7 +42,7 @@ async function allocateFolder(storage, connection, root, project) {
   // A reservation made before #1653 used the old (truncated) key; a stored path is never recomputed.
   if (connection.kind === 's3') return project.reservedFolder || `${root}/${name}`;
   await storage.createFolder(connection, root);
-  // The path reserved when the project was created (reserveProjectFolder). MKCOL still decides:
+  // The path reserved when the project was created (the Rust front's create, lifecycle.rs). MKCOL still decides:
   // if something else took it meanwhile, fall through to the next free name.
   if (project.reservedFolder) {
     const result = await storage.createFolder(connection, project.reservedFolder);
@@ -55,18 +55,4 @@ async function allocateFolder(storage, connection, root, project) {
   }
   throw new Error('Too many folders with this project name');
 }
-// Names the folder a new project will use on its first upload, without creating it (#589): the first
-// free "<project id>", "<project id> (2)", ... among the folders this tenant's other projects already hold
-// or reserved. The id is unique, so the number is only a guard against a stored path that collides.
-function reserveProjectFolder(connection, root, project, others) {
-  const name = projectFolderKey(project);
-  if (connection.kind === 's3') return `${root}/${name}`;
-  const taken = new Set();
-  for (const o of others || []) { if (o && o !== project) { if (o.projectFolder) taken.add(o.projectFolder); if (o.reservedFolder) taken.add(o.reservedFolder); } }
-  for (let n = 1; n <= 1000; n++) {
-    const folder = `${root}/${name}${n === 1 ? '' : ` (${n})`}`;
-    if (!taken.has(folder)) return folder;
-  }
-  return undefined;
-}
-module.exports = { projectFolderName, projectFolderKey, createProjectFolder, reserveProjectFolder };
+module.exports = { projectFolderName, projectFolderKey, createProjectFolder };

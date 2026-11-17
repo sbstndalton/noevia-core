@@ -63,6 +63,48 @@ function writeInPlace(ports, project, plan, text) {
   });
 }
 
+// noevia#2858: the in-app storage file tools. Listed only when the deployment offers them
+// (ports.storageTools: NOEVIA_RUST_STORAGE_TOOLS=1 with NOEVIA_RUST_MCP_CALLS=1); the Rust front
+// answers every call (noevia-rs storage_tools_call.rs) over the account's storage connection, with
+// the Diary folder never read. This process never runs them: a call that reaches it is refused.
+// Descriptions and schemas are noevia-rs crates/storage-tools' (tests/fixtures/storage-tools.v1.json).
+const STORAGE_TOOL_DEFINITIONS = {
+  storage_list_folder: {
+    description: "List a folder in the person's connected storage. Paths are relative to the storage root.",
+    schema: { type: 'object', properties: { path: { type: 'string', description: 'Folder path; empty or omitted for the storage root.' } }, additionalProperties: false },
+  },
+  storage_read_file: {
+    description: "Read a text file from the person's connected storage. Paths are relative to the storage root.",
+    schema: { type: 'object', properties: { path: { type: 'string', description: 'File path, e.g. "Notes/plan.md".' } }, required: ['path'], additionalProperties: false },
+  },
+  storage_find_files: {
+    description: "Find files in the person's connected storage by name and/or extension, searching subfolders. Paths are relative to the storage root.",
+    schema: { type: 'object', properties: { name: { type: 'string', description: 'Part of the file name.' }, extension: { type: 'string', description: 'File extension, e.g. "md".' }, folder: { type: 'string', description: 'Folder to search from; empty or omitted for the storage root.' } }, additionalProperties: false },
+  },
+  storage_write_file: {
+    description: "Create or replace a text file in the person's connected storage. Changes their storage; needs their approval. Paths are relative to the storage root.",
+    write: true,
+    schema: { type: 'object', properties: { path: { type: 'string', description: 'File path, e.g. "Notes/plan.md".' }, content: { type: 'string', description: 'The whole file text.' }, mode: { type: 'string', enum: ['create', 'replace'], description: 'create: a new file only; replace: an existing file.' } }, required: ['path', 'content', 'mode'], additionalProperties: false },
+  },
+  storage_create_folder: {
+    description: "Create a folder in the person's connected storage. Changes their storage; needs their approval. Paths are relative to the storage root.",
+    write: true,
+    schema: { type: 'object', properties: { path: { type: 'string', description: 'Folder path, e.g. "Notes/2026".' } }, required: ['path'], additionalProperties: false },
+  },
+  storage_delete_file: {
+    description: "Delete a file (not a folder) from the person's connected storage. Changes their storage; needs their approval. Paths are relative to the storage root.",
+    write: true,
+    schema: { type: 'object', properties: { path: { type: 'string', description: 'File path, e.g. "Notes/old.md".' } }, required: ['path'], additionalProperties: false },
+  },
+};
+
+function storageTools() {
+  return Object.fromEntries(Object.entries(STORAGE_TOOL_DEFINITIONS).map(([name, d]) => [name, {
+    ...d,
+    handler: async () => { throw new Error('the storage tools are not available on this server right now'); },
+  }]));
+}
+
 function createInternalTools(ports) {
   const cap = ports.cap || 8000;
   const clip = (text) => {
@@ -254,6 +296,8 @@ function createInternalTools(ports) {
         return `Replaced ${found} occurrence${found === 1 ? '' : 's'} in "${plan.target}".`;
       },
     },
+
+    ...(ports.storageTools === true ? storageTools() : {}),
   };
 }
 
@@ -277,4 +321,4 @@ function formatIso(date, offsetMinutes) {
   return `${local.toISOString().slice(0, 19)}${sign}${String(Math.floor(abs / 60)).padStart(2, '0')}:${String(abs % 60).padStart(2, '0')}`;
 }
 
-module.exports = { createInternalTools, MAX_TEXT_BYTES, isoWithOffset };
+module.exports = { createInternalTools, MAX_TEXT_BYTES, isoWithOffset, STORAGE_TOOL_DEFINITIONS };

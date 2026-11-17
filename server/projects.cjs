@@ -1,26 +1,21 @@
 'use strict';
+const projectOperations = require('./project-operations.cjs');
 // ── Projects: the per-user store and everything that changes it ───────────
 // A project is instructions, files, memories and a model; its chats are
 // history keys. This module owns the accessors (getProject, the chat metas,
 // the free-chat list, the transcript files) and the source pipeline: the
-// project folder in the user's storage, the per-project source lock, the RAG
-// bookkeeping and the cleanup that follows a delete.
+// project folder in the user's storage, the per-project source lock and the RAG
+// bookkeeping. A project's create and delete and a chat's delete are the Rust
+// front's (rust-project-lifecycle.cjs, rust-projects.cjs); none of them runs here.
 //
 // PROJECTS and FREE_CHATS are the request-scoped array views index.cjs
 // builds over the current workspace; everything else is injected so the
 // store can be exercised with fakes (projects.test.cjs).
 
-// The name length cap (#398) lives in one JSON file so the create/edit dialogs
-// (src/project-limits.ts) enforce the same limit the server applies here and in
-// routes/projects.cjs's PATCH handler.
-const { nameMaxLength: PROJECT_NAME_MAX_LENGTH } = require('../contracts/project-limits.json');
-
 /**
  * @param {object} deps
  * @param {object} deps.fs
  * @param {object} deps.path
- * @param {object} deps.reasoningEffort
- * @param {(body:object) => object} deps.projectAppearance
  * @param {object} deps.rag
  * @param {object} deps.storageClient
  * @param {object} deps.documentSources
@@ -28,19 +23,16 @@ const { nameMaxLength: PROJECT_NAME_MAX_LENGTH } = require('../contracts/project
  * @param {() => object} deps.currentWorkspace
  * @param {object[]} deps.PROJECTS       request-scoped view of the workspace's projects
  * @param {object[]} deps.FREE_CHATS     request-scoped view of the workspace's free chats
- * @param {(boxes:any) => string[]|null} deps.sanitizeToolboxes
- * @param {() => string[]} deps.defaultToolboxes
  * @param {string} deps.PROJECT_ROOT_FOLDER
  * @param {(storage, connection, root, project) => Promise<string>} deps.createProjectFolder
- * @param {{ afterDelete: (args:object) => Promise<any> }} deps.projectSweep
  * @param {(userId:string, projectId:string, name:string, text:string, options:object) => Promise<object>} [deps.nativeTextWrite]
  *   the front's text write (NOEVIA_RUST_PROJECT_WRITE=1); null keeps writeProjectTextFile's own path
  * @param {(userId:string) => void} [deps.onProjectsChanged]  workspace.cjs's nudge (the chat vault
  *   mirror) when a refresh took in another writer's change
  */
 function createProjectStore({
-  fs, path, reasoningEffort, projectAppearance, rag, storageClient, documentSources, authService, currentWorkspace,
-  PROJECTS, FREE_CHATS, sanitizeToolboxes, defaultToolboxes, PROJECT_ROOT_FOLDER, createProjectFolder, projectSweep,
+  fs, path, rag, storageClient, documentSources, authService, currentWorkspace,
+  PROJECTS, FREE_CHATS, PROJECT_ROOT_FOLDER, createProjectFolder,
   onProjectsChanged = () => {},
   nativeTextWrite = null,
 }) {
@@ -127,86 +119,6 @@ function createProjectStore({
     return ids;
   }
 
-  // sbstndalton/noevia#1071 slice 6: a chat's delete is one Rust store operation (noevia-rs
-  // crates/server-projects chat_delete, through project-store-client.cjs chatDelete), run under the
-  // per-user transcript lock: the tombstone (#554), the list without the chat written by the store,
-  // and only then (#1914) the transcript, context meter, brain note and saved partial reply
-  // (#2147). A failed list save takes the tombstone back and removes nothing; the store's error is
-  // thrown (http.cjs saveFailureReply answers it). Node never removes those files itself, so a
-  // running reply's late write can no longer bring a transcript back (#2154). What Node still owns
-  // is the attachments project (#788: its RAG index files, which Node's indexer writes), removed
-  // here once the chat is gone. Returns a promise for whether a chat was deleted.
-  // `requireGone` (the retention sweep, #2230): the caller is about to say the chat is gone, so a store
-  // that deleted the chat but could not remove its transcript (`leftovers`) is a failure, not a delete.
-  function deleteChat(projectId, chatId, { requireGone = false } = {}) {
-    return deleteThroughStore(chatId, { kind: 'project', projectId, requireGone });
-  }
-
-  async function deleteThroughStore(chatId, { kind, projectId, requireGone = false }) {
-    const workspace = currentWorkspace();
-    if (workspace.revoked) return false;
-    workspace.assertActive?.();
-    const done = await workspace.transcripts.deleteChat(chatId, { kind, projectId, origin: 'remove' });
-    if (!done.deleted) return false;
-    refreshLists(workspace);
-    const attachments = removeChatAttachments(chatId);
-    if (attachments && typeof attachments.then === 'function') await attachments.then(() => true, () => true);
-    if (requireGone && Number(done.leftovers) > 0) throw Object.assign(new Error('The chat was removed but its transcript could not be.'), { status: 503, code: 'LEFTOVERS' });
-    return true;
-  }
-
-  // The lists as the store left them (as applyChatMeta reads them again), so this request's view
-  // no longer holds the deleted chat. A save still in flight keeps its base; its merge takes the
-  // store's removal (rust-projects.cjs mergeIdList: a removal on either side wins).
-  function refreshLists(workspace) {
-    const view = typeof workspace.current === 'function' ? workspace.current() : workspace;
-    const projectsChanged = view.projectsFile ? view.projectsFile.refresh(view.projects) : false;
-    const freeChanged = view.freeChatsFile ? view.freeChatsFile.refresh(view) : false;
-    if (projectsChanged || freeChanged) onProjectsChanged(view.userId);
-  }
-
-  // ── A free chat's hidden attachments project (#788) ──────────────────────
-  // Opening a free chat creates `cowork-chat-context-<chatId>` (routes/projects.cjs, the free
-  // context route) to hold its attachments, images and model choice. It belongs to that chat id
-  // and to nothing else, so it goes when the chat is deleted, through deleteProject: the same
-  // cleanup a project delete runs. Only that one id, only in the caller's own workspace (PROJECTS
-  // is request-scoped), never a regular project: chatProjectId only ever yields the context prefix.
-  // Its chat list is NOT purged (a context project is not meant to hold chats; if one somehow
-  // does, those chats are not this delete's to remove). Best effort: the chat delete has already
-  // committed, and a failure here leaves an orphan that the Rust front's workspace list removes later.
-  function removeChatAttachments(chatId) {
-    const id = require('./diary-extras.cjs').chatProjectId(chatId);
-    if (!id || !PROJECTS.some((p) => p && p.id === id)) return false;
-    const warn = (err) => { console.warn(`[projects] could not remove the attachments of deleted chat ${chatId}: ${String((err && err.message) || err)}`); return false; };
-    try { const r = deleteProject(id, { purgeChats: false }); return r && typeof r.then === 'function' ? r.catch(warn) : r; }
-    catch (err) { return warn(err); }
-  }
-
-  // The attachments projects of chats deleted before #788 are removed by the Rust front's workspace list
-  // (noevia-rs crates/server-projects workspace.rs reap_orphan_contexts, rust-workspace.cjs): tombstone-proven,
-  // ten per list, through the project delete without its chats.
-
-  // Deleting a project deletes its chats too (#554): each one through the store's delete as a chat
-  // no list holds any more (kind 'unlisted', #1071 slice 6: tombstone, transcript, context meter,
-  // brain note, partial reply, under the transcript lock), then its attachments project. A chat
-  // that another list holds by now (moved meanwhile) is refused by the store and keeps its files.
-  // Best effort, one chat at a time; tenant-scoped (the workspace's own store client).
-  async function purgeProjectChats(project) {
-    const workspace = currentWorkspace();
-    for (const chat of project?.chats || []) {
-      if (!chat || typeof chat.id !== 'string') continue;
-      try {
-        const done = await workspace.transcripts.deleteChat(chat.id, { kind: 'unlisted', origin: 'remove' });
-        if (done.listed) continue;
-      } catch (err) {
-        console.warn(`[projects] could not delete chat ${chat.id} of a deleted project: ${String((err && err.message) || err)}`);
-        continue;
-      }
-      const attachments = removeChatAttachments(chat.id);
-      if (attachments && typeof attachments.then === 'function') await attachments.catch(() => false);
-    }
-  }
-
   // Free (non-project) chat metas — persisted server-side so recent chats
   // survive across browsers/devices (localStorage was the only home before).
   // #778 routing flags on a chat's meta, set by a chat turn after its route choice (which can
@@ -274,155 +186,6 @@ function createProjectStore({
     currentWorkspace().saveFreeChats();
   }
 
-  function deleteFreeChat(chatId, { requireGone = false } = {}) {
-    return deleteThroughStore(chatId, { kind: 'free', requireGone });
-  }
-
-  // Project DELETE (moved here from routes/projects.cjs so a chat's attachments project, #788, is
-  // removed by exactly the same steps): drop the record; prune its local upload originals, document
-  // pages/originals and image assets (pruneDocuments against the now-absent live record); remove its
-  // RAG index files; tombstone its chats (#554) unless `purgeChats` is false; then sweep the
-  // directories it leaves (D8: empty ones only; in storage only the project's own noevia-allocated
-  // folder, and only when empty — files in storage are never deleted here). Returns whether a project
-  // with that id was removed. Tenant-scoped: PROJECTS and currentWorkspace() are the caller's own.
-  function deleteProject(id, { purgeChats = true } = {}) {
-    const removedProject = getProject(id);
-    const before = PROJECTS.length;
-    const keptProjects = Array.from(PROJECTS).filter((pr) => pr.id !== id);
-    PROJECTS.splice(0, PROJECTS.length, ...keptProjects);
-    if (PROJECTS.length === before) return false;
-    saveProjects(PROJECTS);
-    // #1914: its documents, RAG index and chats go only once the removal is on disk. Returns true,
-    // or a promise for it through the Rust project store (rejecting, with nothing removed, when
-    // the save failed).
-    const workspace = currentWorkspace();
-    return whenSaved(() => {
-      if (removedProject) pruneDocuments(removedProject);
-      // Drop the project's RAG index too (best-effort).
-      try {
-        for (const suffix of ['.db', '.db-wal', '.db-shm']) {
-          fs.rmSync(path.join(workspace.ragDir(), `${id}${suffix}`), { force: true });
-        }
-      } catch { /* best effort */ }
-      if (!removedProject) return true;
-      sweepDeletedProject(removedProject);
-      return purgeChats ? purgeProjectChats(removedProject).then(() => true) : true;
-    });
-  }
-
-  // Creates, saves and indexes a project from a create request body. Throws { status: 400 } on
-  // invalid input. Shared by POST /api/projects and conversation import.
-  async function createProject(body) {
-    if (body.reasoningEffort !== undefined && !reasoningEffort.validEffort(body.reasoningEffort)) throw Object.assign(Error('Invalid reasoning effort'), { status: 400 });
-    const name = String(body.name || '').trim().slice(0, PROJECT_NAME_MAX_LENGTH);
-    if (!name) throw Object.assign(Error('name required'), { status: 400 });
-    let modes = ['chat'];
-    if (body.modes !== undefined) { try { modes = require('./project-modes.cjs').sanitize(body.modes); } catch (e) { throw Object.assign(Error(e.message), { status: 400 }); } }
-    let appearance;
-    try { appearance = projectAppearance(body); } catch (e) { throw Object.assign(Error(e.message), { status: 400 }); }
-    const project = {
-      ...appearance,
-      id: `proj-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-      name,
-      goal: String(body.goal || '').slice(0, 2000),
-      instructions: String(body.instructions || '').slice(0, 8000),
-      pinned: false,
-      archived: false,
-      sourceFolders: [],
-      memories: [],
-      files: Array.isArray(body.files)
-        ? body.files
-            .filter((f) => f && typeof f.name === 'string' && typeof f.content === 'string')
-            .slice(0, 20)
-            .map((f) => ({ name: f.name.slice(0, 200), content: f.content.slice(0, 200000) }))
-        : [],
-      model: typeof body.model === 'string' && body.model ? body.model : undefined,
-      provider: typeof body.provider === 'string' && body.provider ? body.provider : undefined,
-      reasoningEffort: body.reasoningEffort,
-      // Explicit choice, else the user's default (Models → Routing), else Auto (the user's call,
-      // 2026-09-21). Unconfigured Auto uses the project model.
-      routing: body.routing === 'manual' || body.routing === 'auto' ? body.routing : currentWorkspace()?.preferences?.defaultRouting === 'manual' ? 'manual' : 'auto',
-      modes,
-      toolboxes: sanitizeToolboxes(body.toolboxes) || [...defaultToolboxes()], // step 14: core only by default
-      // #1522: Automatic unless the request chose Manual. Without this the stored list alone reads as Manual.
-      toolsMode: require('./tools-mode.cjs').initialToolsMode(body),
-      // (files normalization below is shared with the config route's RAG bookkeeping)
-      chats: [],
-      createdAt: Date.now(),
-      updatedAt: Date.now(),
-    };
-    // Files sent with the create call are uploads: the Project documents box comes with them
-    // (#659), unless the caller chose the toolboxes itself.
-    if (!Array.isArray(body.toolboxes)) {
-      require('./project-docs-default.cjs').applyProjectDocsDefault(project, {
-        offered: (id) => (sanitizeToolboxes([id]) || []).includes(id), defaults: defaultToolboxes(), hadUploads: false });
-    }
-    // Reserve (name, never create) the unique folder path now so same-named projects stay distinct.
-    try {
-      const conn = authService.getStorage(currentWorkspace().userId, true);
-      if (storageClient.isBrowsable(conn)) project.reservedFolder = require('./project-folders.cjs').reserveProjectFolder(conn, PROJECT_ROOT_FOLDER, project, PROJECTS);
-    } catch { /* no storage: the first upload allocates */ }
-    // The project's own storage folder is NOT created here (#589). Every upload path creates it on
-    // the first upload (ensureProjectFolder) and attaches it as a source at that moment, so a
-    // project that never receives a file leaves nothing behind in the user's storage.
-    PROJECTS.unshift(project);
-    saveProjects(PROJECTS);
-    // #687: files that arrived with the create call are stored like any upload when storage is
-    // connected: in the project's folder (created now, since there is a file for it), as real files.
-    // Otherwise, or if storage fails, they stay as noevia's own plain-named copies; the first edit
-    // of one moves it into the folder (writeProjectTextFile's adoptTo).
-    if (project.files.length) await storeCreateFiles(project);
-    // Index any files that arrived with the create call (same RAG bookkeeping
-    // as the config route).
-    for (const f of project.files) {
-      indexSource(project, f);
-    }
-    return project;
-  }
-
-  async function storeCreateFiles(project) {
-    let connection;
-    try { connection = authService.getStorage(currentWorkspace().userId, true); } catch { return; }
-    if (!storageClient.isBrowsable(connection)) return;
-    const uploads = require('./uploads.cjs');
-    try {
-      await withSourceLock(project, async () => {
-        if (getProject(project.id) !== project) return;
-        // Only files that will actually be stored: no folder is created for nothing (#589).
-        const storable = (f) => {
-          if (f.source || f.attachment || f.name.includes('/') || uploads.classify(f.name) !== 'Text') return false;
-          try { uploads.validate(f.name, Buffer.from(f.content, 'utf8')); return true; } catch { return false; }
-        };
-        const pending = project.files.filter(storable);
-        if (!pending.length) return;
-        if (!project.projectFolder) {
-          const folder = await ensureProjectFolder(project);
-          if (!folder) return;
-          project.projectFolder = folder;
-          project.sourceFolders = [...new Set([...(project.sourceFolders || []), folder])];
-          saveProjects(PROJECTS);
-        }
-        for (const inline of pending) {
-          let file;
-          try {
-            // Create-only: on case-insensitive storage a case-variant name (or an upload landing
-            // meanwhile) must not replace a file already there; this one then stays in noevia.
-            file = await uploads.ingest(currentWorkspace(), project, inline.name, Buffer.from(inline.content, 'utf8'), { connection, storageImpl: storageClient, ifNoneMatch: '*' });
-          } catch (err) {
-            console.warn(`[projects] could not store a file of new project ${project.id} in storage; it stays in noevia: ${String((err && err.message) || err)}`);
-            continue;
-          }
-          if (getProject(project.id) !== project) return;
-          project.files = project.files.filter((f) => f === inline || f.name !== file.name).map((f) => (f === inline ? file : f));
-        }
-        project.updatedAt = Date.now();
-        saveProjects(PROJECTS);
-      });
-    } catch (err) {
-      console.warn(`[projects] storing the files of new project ${project.id} failed; they stay in noevia: ${String((err && err.message) || err)}`);
-    }
-  }
-
   // ── History reads (JSON per space; the Rust store writes it) ───────────────
 
   function historyPath(spaceId) {
@@ -442,40 +205,6 @@ function createProjectStore({
 
   // sbstndalton/noevia#1071 slice 4: no writeHistory. The transcript is written by the Rust store
   // only (workspace.transcripts, project-store-client.cjs transcriptsFor).
-
-  /** Whether `target` is a file this project may delete: one sitting directly in
-   *  a folder the project has attached, including its own.
-   *
-   *  Bounded to attached folders rather than the project's own, because an
-   *  attached folder's files are the user's and deleting them is their call —
-   *  but a project must not be a way to delete a path it was never given.
-   *  Sub-paths are refused, so a nested directory cannot be reached through a
-   *  folder that merely contains it.
-   *
-   *  The target must already be in the canonical form the storage client sends (#784):
-   *  storage-client's safeRelativePath turns a backslash into a separator and collapses
-   *  empty segments, so a target it would rewrite could reach a path these checks never
-   *  saw. A subfolder named directly inside an attached folder still passes here; the
-   *  storage client's deleteFile refuses a collection. */
-  function ownsFile(project, target) {
-    if (!project || typeof target !== 'string' || !target) return false;
-    if (require('./storage-client.cjs').safeRelativePath(target) !== target) return false;
-    // A file noevia itself stored in one of its type groups, including a folder import's nested path
-    // (#1805: `<group>/docs/api/auth.md`). It must be a recorded source by that exact canonical name;
-    // the canonical check above already refused `.`/`..` segments.
-    if ((project.files || []).some(f => f.name === target && f.attachment && f.source === project.projectFolder && require('./uploads.cjs').GROUPS.some(g => target.startsWith(`${project.projectFolder}/${g}/`) && target.length > `${project.projectFolder}/${g}/`.length))) return true;
-    const folders = [
-      ...(project.projectFolder ? [project.projectFolder] : []),
-      ...(Array.isArray(project.sourceFolders) ? project.sourceFolders : []),
-    ];
-    return folders.some((folder) => {
-      if (!folder) return false;
-      const prefix = `${folder}/`;
-      if (!target.startsWith(prefix)) return false;
-      const rel = target.slice(prefix.length);
-      return !!rel && !rel.includes('/') && rel !== '.' && rel !== '..';
-    });
-  }
 
   /** Create this project's folder, returning its path, or null when there is no
    *  browsable storage to put it in. Never throws: a project must still be
@@ -521,24 +250,39 @@ function createProjectStore({
     const workspace = currentWorkspace();
     return JSON.stringify([String(workspace?.userId ?? workspace?.dir ?? ''), String(project?.id ?? '')]);
   }
-  async function withSourceLock(project, operation) {
+  //
+  // noevia#2798: an operation holds its marker (project-operations.cjs) from its start until its saves
+  // settled, so the front's cleanups leave what it wrote and has not recorded yet. `{ front: true }`
+  // is an operation the front does entirely (NOEVIA_RUST_PROJECT_WRITE): core writes no file then, so
+  // it holds no marker and runs no cleanup of its own; the front cleans up at its end, under its lock.
+  async function withSourceLock(project, operation, { front = false } = {}) {
     if (!project || typeof project.id !== 'string' || !project.id) throw new Error('withSourceLock needs a project with an id');
     const key = sourceLockKey(project);
     const held = heldSourceLocks.getStore();
     if (held && held.has(key)) { currentWorkspace().assertActive?.(); return operation(); }
     const previous = sourceOperations.get(key) || Promise.resolve();
-    const next = previous.catch(() => {}).then(() => heldSourceLocks.run(new Set([...(held || []), key]), () => {
-      currentWorkspace().assertActive?.();
-      return operation();
+    const next = previous.catch(() => {}).then(() => heldSourceLocks.run(new Set([...(held || []), key]), async () => {
+      const workspace = currentWorkspace();
+      workspace.assertActive?.();
+      const release = front || typeof workspace.dir !== 'string' ? null : projectOperations.hold(workspace.dir, project.id);
+      try { return await operation(); }
+      finally { if (release) releaseWhenSaved(release); }
     }));
     sourceOperations.set(key, next);
     try { return await next; }
     finally {
       if (sourceOperations.get(key) === next) {
         sourceOperations.delete(key);
-        pruneDocuments(project);
+        if (!front) pruneDocuments(project);
       }
     }
+  }
+  /** The marker goes once the list changes of the operation are on disk (or failed to be). */
+  function releaseWhenSaved(release) {
+    let settled;
+    try { settled = whenSaved(() => {}); } catch { settled = null; }
+    if (settled && typeof settled.then === 'function') settled.then(release, release);
+    else release();
   }
   // #1914: removes files only once the list they are pruned against is on disk (whenSaved).
   function pruneDocuments(project) {
@@ -550,13 +294,43 @@ function createProjectStore({
     // this cleanup would delete it as unlisted. The next source operation's cleanup runs as usual.
     if (unconfirmedTextWrites.delete(sourceLockKey(project))) return;
     const workspace = currentWorkspace();
+    // noevia#2798 (project-operations.cjs): list what may go, skip while another operation (the
+    // front's) holds a marker, then take in the list as it is on disk. A save still queued here means
+    // this view cannot be brought up to date now: the next operation's cleanup runs instead.
+    let present = null, origins = null;
+    if (typeof workspace.dir === 'string') {
+      const listed = (at) => projectOperations.present(at);
+      try {
+        origins = {
+          d: typeof documentSources.directory === 'function' ? documentSources.directory(workspace, project.id) : null,
+          u: require('./uploads.cjs').directory(workspace, project.id),
+          a: typeof workspace.assetDir === 'function' ? workspace.assetDir(project.id) : null,
+        };
+        present = {
+          documents: origins.d ? listed(origins.d) : null,
+          uploads: listed(origins.u),
+          assets: origins.a ? listed(origins.a) : new Set(),
+        };
+      } catch (err) { console.warn('[documents] cleanup failed:', err.message); return; }
+      if (projectOperations.busy(workspace.dir, project.id)) return;
+    }
+    if (typeof workspace.pendingStoreWrites === 'function' && workspace.pendingStoreWrites()) return;
+    // Taken before the list is read: a record the front saves after it puts the cleanup's files back.
+    const readAt = present ? projectOperations.listStamp(workspace.dir) : undefined;
+    try { if (workspace.projectsFile && Array.isArray(workspace.projects)) workspace.projectsFile.refresh(workspace.projects); }
+    catch (err) { console.warn('[documents] cleanup skipped: the project list could not be read:', err.message); return; }
     // The live record for this id, not the (possibly superseded) object the caller held: a
     // rebuilt project list must not make a stale reference look deleted and prune everything.
     const live = (workspace.projects || []).find((p) => p && p.id === project.id) || { id: project.id, files: [] };
-    try { documentSources.prune(workspace, live); }
+    const victims = [];
+    try { documentSources.prune(workspace, live, present && present.documents ? { names: present.documents, victims } : undefined); }
     catch (err) { console.warn('[documents] cleanup failed:', err.message); }
-    try { require('./uploads.cjs').prune(workspace, live); }
+    try { require('./uploads.cjs').prune(workspace, live, present ? { uploads: present.uploads, assets: present.assets, victims } : undefined); }
     catch (err) { console.warn('[uploads] cleanup failed:', err.message); }
+    if (present) {
+      try { projectOperations.removeUnlessBusy(workspace.dir, project.id, victims, readAt, origins); }
+      catch (err) { console.warn('[documents] cleanup failed:', err.message); }
+    }
   }
   const changedInStorage = (stored) => `"${stored}" changed in storage since noevia last read it (it was edited, moved or deleted there, or storage is now a different account). Nothing was saved. Sync this project's Sources first, then try again.`;
   // #655: each way the pre-write check can fail says what actually happened. "Changed in storage,
@@ -572,8 +346,8 @@ function createProjectStore({
   /** Before an in-place edit of a stored file (#648): the file must still exist in storage with
    *  exactly the bytes noevia holds (sha256 === attachment.id), and the server must report an
    *  ETag, which the write is made conditional on. Without one a change landing between this
-   *  check and the PUT would be overwritten, so the edit is refused (as removeEmptyFolder refuses
-   *  a DELETE without one). Returns the ETag; throws otherwise. */
+   *  check and the PUT would be overwritten, so the edit is refused (as the front's folder sweep
+   *  refuses a DELETE without one). Returns the ETag; throws otherwise. */
   async function confirmStoredVersion(connection, stored, current) {
     if (!current || !current.attachment || !/^[a-f0-9]{64}$/.test(String(current.attachment.id || ''))) throw new Error(changedInStorage(stored));
     let version, remoteBytes;
@@ -656,7 +430,7 @@ function createProjectStore({
         }
         await settle();
         return file;
-      });
+      }, { front: true });
     }
     return withSourceLock(project, async () => {
       if (getProject(project.id) !== project) throw new Error('the project changed while writing; nothing was saved');
@@ -713,9 +487,12 @@ function createProjectStore({
       } else if (remote && !project.projectFolder) project.projectFolder = await ensureProjectFolder(project);
       let file;
       try {
-        file = await uploads.ingest(currentWorkspace(), project, name, bytes, { connection: remote, storageImpl: storageClient, ...(adopt ? { ifNoneMatch } : edit && remote ? { ifMatch } : {}) });
+        // noevia#2799: a create is create-only, so a file of that name already in storage that no sync
+        // has listed yet is refused, never overwritten.
+        file = await uploads.ingest(currentWorkspace(), project, name, bytes, { connection: remote, storageImpl: storageClient, ...(adopt ? { ifNoneMatch } : edit && remote ? { ifMatch } : remote ? { ifNoneMatch: '*' } : {}) });
       } catch (err) {
         if (adopt && err && err.code === 'changed') throw new Error(`"${adoptTo}" appeared in storage while this edit was being saved, so it was not overwritten. Nothing was saved. Sync this project's Sources, then edit that file.`);
+        if (!edit && remote && err && err.code === 'changed') throw new Error(`"${uploads.destinationFor(project, name, { connection: remote })}" already exists in this project's storage and noevia has not read it, so it was not overwritten. Nothing was saved. Sync this project's Sources, then try again.`);
         if (err && err.code === 'changed') throw new Error(changedInStorage(expectName));
         if (edit && err && err.code === 'unknown') throw new Error(`The connection to storage failed while saving "${adopt ? adoptTo : expectName}", so noevia cannot tell whether the edit landed. Outcome unknown: sync this project's Sources to check whether it was saved before trying again.`);
         throw err;
@@ -724,8 +501,16 @@ function createProjectStore({
       if (edit && file.name !== stored) throw new Error(`the edit was stored as "${file.name}", not "${stored}"; the project list was not changed`);
       if (getProject(project.id) !== project) throw new Error('the project was removed while writing; the project list was not changed');
       if (remote) project.sourceFolders = [...new Set([...(project.sourceFolders || []), project.projectFolder])];
-      // A moved file (#687) leaves its plain-named copy behind in neither the list nor the index.
-      project.files = [...(project.files || []).filter((f) => f && f.name !== file.name && !(adopt && f === current)), file];
+      // A moved file (#687) leaves its plain-named copy behind in neither the list nor the index. The
+      // copy is the first entry of that name with no source, found by name: a folder save above hands
+      // back new file objects (the project store's merge), so `current` may no longer be in the list
+      // (noevia#2624; the Rust front's write drops it the same way).
+      let copyLeft = adopt;
+      project.files = [...(project.files || []).filter((f) => {
+        if (!f || f.name === file.name) return false;
+        if (copyLeft && !f.source && f.name === expectName) { copyLeft = false; return false; }
+        return true;
+      }), file];
       project.updatedAt = Date.now();
       indexSource(project, file);
       saveProjects(PROJECTS);
@@ -737,18 +522,6 @@ function createProjectStore({
       }
       return file;
     });
-  }
-  // D8: runs after the delete is saved; empty-only, tenant-scoped, never recursive.
-  function sweepDeletedProject(project) {
-    const workspace = currentWorkspace();
-    let connection = null;
-    try { connection = project.projectFolder ? authService.getStorage(workspace.userId, true) : null; } catch { connection = null; }
-    projectSweep.afterDelete({
-      projectId: project.id,
-      tenantRoot: workspace.dir,
-      localDirs: [require('./uploads.cjs').directory(workspace, project.id), documentSources.directory(workspace, project.id), workspace.assetDir(project.id)],
-      connection, folder: project.projectFolder || '', root: PROJECT_ROOT_FOLDER, groups: require('./uploads.cjs').GROUPS,
-    }).catch(error => console.warn('[projects] sweep failed:', error.message));
   }
   function indexSource(project, file) {
     const workspace = currentWorkspace();
@@ -791,10 +564,9 @@ function createProjectStore({
   }
 
   return {
-    saveProjects, whenSaved, getProject, sanitizeChats, loadChats, saveChats, chatIdsElsewhere, deleteChat, purgeProjectChats, saveFreeChats, deleteFreeChat, setChatFlags, setChatTitle, chatAutoNamed, createProject,
-    deleteProject, removeChatAttachments,
+    saveProjects, whenSaved, getProject, sanitizeChats, loadChats, saveChats, chatIdsElsewhere, saveFreeChats, setChatFlags, setChatTitle, chatAutoNamed,
     historyPath, readHistory,
-    ownsFile, ensureProjectFolder, ensureProjectFolderDetailed, withSourceLock, pruneDocuments, writeProjectTextFile, sweepDeletedProject, indexSource,
+    ensureProjectFolder, ensureProjectFolderDetailed, withSourceLock, pruneDocuments, writeProjectTextFile, indexSource,
   };
 }
 

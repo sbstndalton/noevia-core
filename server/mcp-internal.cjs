@@ -14,7 +14,7 @@
 //
 // Why not a fourth container: it would need its own copy of authService,
 // workspace, the diary tenant header, the per-user rag indexes and
-// ownsFile() — the tenancy logic duplicated into a second trust domain, and a
+// the file-ownership checks — the tenancy logic duplicated into a second trust domain, and a
 // fourth image through the Unraid release flow. In process, handlers run
 // inside the EXISTING requestScope AsyncLocalStorage, so all of that behaves
 // identically with nothing re-implemented.
