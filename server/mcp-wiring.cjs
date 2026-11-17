@@ -85,6 +85,12 @@ function createCredentialOriginCheck(origins) {
  *   track R5: the Rust front's tool call (`POST /v1/mcp/call`, noevia-rs mcp_call.rs). While `enabled()`
  *   (NOEVIA_RUST_MCP_CALLS=1), a routed call is the front's: the credential, the transport, the back-off and
  *   the text are decided there, and this process keeps the routing and the result reducer.
+ * @param {(projectId: string, userId: string) => object} [deps.searchVersions]   council p21: with
+ *   NOEVIA_RUST_INAPP_SEARCH=1 the front answers the in-process server's project_search itself, and its search
+ *   filters by this process's wanted versions (rag.cjs `wantedVersions`, what searchProject sends the native
+ *   search), which only this process knows. Given, a routed project_search for the in-process server carries
+ *   them as `searchVersions`; absent (the default), nothing is added. A front that does not answer the tool
+ *   ignores the field.
  */
 function createMcpWiring({
   servers, mcp, discovery, directoryMcp, mcpOAuth, mcpKeys = { hasKey: () => false, headers: async () => null }, directoryUrlAllowed, credentialOriginAllowed,
@@ -94,6 +100,7 @@ function createMcpWiring({
   // How often the Rust front's directory table is looked at on the hot paths (0: every time).
   directoryCheckMs = 250,
   nativeCalls = null,
+  searchVersions = null,
 }) {
   const rateLimit = require('./tool-rate-limit.cjs');
   const REFRESH_ASK_MS = 5000;
@@ -576,6 +583,11 @@ function createMcpWiring({
       write: !!isWriteTool(name),
       nextcloud: passThrough ? Object.fromEntries(Object.entries(passThrough).map(([k, v]) => [k, String(v)])) : null,
     };
+    // Council p21: the in-app search answered by the front filters by the versions this process wants now.
+    if (searchVersions && server.auth === 'internal' && name === 'project_search' && payload.project && payload.workspaceUser) {
+      const versions = searchVersions(payload.project, payload.workspaceUser);
+      if (versions && typeof versions === 'object') payload.searchVersions = versions;
+    }
     const stopped = () => `ERROR calling ${name}: This operation was aborted`;
     let answer;
     try {

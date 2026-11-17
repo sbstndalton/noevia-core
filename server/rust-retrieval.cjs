@@ -7,6 +7,12 @@
 //                                      line says whether the two answers agree (counts and a position, no text);
 //   on                                 the front answers, unless it defers (the reranker is on, the target embeds
 //                                      on the shared engine, ...) or cannot be reached: then this process searches.
+// Council p19: rag.cjs filesContext asks the same front's native filesContext (`POST /v1/retrieval/files-context`,
+// token rust-files-context-v1) under the same switch: on, the front composes the files context (and searches natively
+// when a file is large); shadow, this process answers and the front composes over this process's own excerpts beside
+// it (no second embed), with one log line saying whether the two agree (no text). With images (#1726, a multimodal turn)
+// the front runs searchProjectWithImages too and answers `images: { hits, indexed }` for onImages. The shared index (no
+// account), a file that is not a plain record and a request past FILES_CONTEXT_MAX_BYTES stay this process's.
 // The request carries this process's wanted versions for the project's files (rag.cjs fileVersions), so a file
 // it is re-indexing is filtered there as here. Only the front's own loopback listener with the per-start secret; a
 // front without the route answers 404, which is a deferral like any other.
@@ -14,6 +20,8 @@
 const MODES = new Set(['off', 'shadow', 'on']);
 const DEADLINE_MS = 30000;
 const MAX_BYTES = 16 * 1024 * 1024;
+// The largest files-context request sent: past it this process composes, without asking (the front reads up to 64 MiB).
+const FILES_CONTEXT_MAX_BYTES = 8 * 1024 * 1024;
 
 // Case does not count, as in the front (noevia-rs native_retrieval Mode::parse).
 function mode(env = process.env) {
@@ -48,6 +56,74 @@ function withImagesOf(value) {
   };
 }
 
+// One entry of filesContext's onSources lists: `{ file, body, score, kind: 'excerpt' }` or `{ file, body, kind: 'file' }`.
+const isEntry = (e) => !!e && typeof e.file === 'string' && typeof e.body === 'string'
+  && (e.kind === 'excerpt' ? typeof e.score === 'number' && Number.isFinite(e.score) : e.kind === 'file' && !('score' in e));
+const entryKey = (e) => JSON.stringify([e.file, e.body, e.score ?? null, e.kind]);
+
+/**
+ * `{ text, placed, injected, images? }` of a well-formed files-context answer, or null (a deferral, `threw`, anything
+ * else). As in rag.cjs, an entry that is both placed and injected is one object in both lists. `images` (`{ hits,
+ * indexed }`, rows as withImagesOf takes them) is there only when the front ran the image search; without it a
+ * multimodal turn's onImages is not called, as rag.cjs does not call it when no index can run.
+ */
+function filesContextOf(value) {
+  if (!value || typeof value.text !== 'string' || !Array.isArray(value.placed) || !Array.isArray(value.injected)) return null;
+  if (!value.placed.every(isEntry) || !value.injected.every(isEntry)) return null;
+  let images;
+  if (value.images !== undefined) {
+    const found = withImagesOf({ text: [], images: value.images?.hits, indexed: value.images?.indexed });
+    if (!found) return null;
+    images = { hits: found.images, indexed: found.indexed };
+  }
+  const copy = (e) => (e.kind === 'excerpt' ? { file: e.file, body: e.body, score: e.score, kind: 'excerpt' } : { file: e.file, body: e.body, kind: 'file' });
+  const injected = value.injected.map(copy);
+  const used = new Set();
+  const placed = [];
+  for (const e of value.placed) {
+    const at = injected.findIndex((x, i) => !used.has(i) && entryKey(x) === entryKey(e));
+    if (at < 0) return null; // rag.cjs places nothing it does not inject
+    used.add(at);
+    placed.push(injected[at]);
+  }
+  return images ? { text: value.text, placed, injected, images } : { text: value.text, placed, injected };
+}
+
+/**
+ * The files-context request's JSON text, or null when this process composes without asking: a query or project id
+ * that is not a string, a file that is not a plain record (rag.cjs answers, or throws, as before), a content getter
+ * that throws, or a request past FILES_CONTEXT_MAX_BYTES. `external`: lengthOf's accessor test (source-text.cjs keeps
+ * an external source's text behind a `content` getter, which the spread reads). `hits`: compose only.
+ */
+function filesContextRequest({ projectId, files, query, userId, attached = false, images = false, versions = {}, hits = null }) {
+  if (typeof projectId !== 'string' || typeof query !== 'string' || !Array.isArray(files) || files.length === 0) return null;
+  try {
+    const out = [];
+    const external = [];
+    for (const f of files) {
+      if (!f || typeof f !== 'object' || Array.isArray(f)) return null;
+      const d = Object.getOwnPropertyDescriptor(f, 'content');
+      external.push(!!d && typeof d.get === 'function');
+      out.push({ ...f });
+    }
+    // Compose only never asks the image half (this process's own image search ran and was compared already).
+    const body = { user: userId || null, projectId, query, files: out, external, attached: attached === true, images: images === true && !hits, versions };
+    if (hits) body.hits = hits.map((h) => ({ file: h.file, body: h.body, score: h.score }));
+    const text = JSON.stringify(body);
+    return Buffer.byteLength(text) <= FILES_CONTEXT_MAX_BYTES ? text : null;
+  } catch { return null; }
+}
+
+/** The files-context shadow line: whether text, placed and injected agree, with counts (no text). */
+function compareFilesContext(local, native) {
+  const same = (a, b) => a.length === b.length && a.every((e, i) => entryKey(e) === entryKey(b[i]));
+  const parts = [];
+  if (local.text !== native.text) parts.push(`text (node ${local.text.length} chars, native ${native.text.length} chars)`);
+  if (!same(local.placed, native.placed)) parts.push(`placed (${local.placed.length}/${native.placed.length})`);
+  if (!same(local.injected, native.injected)) parts.push(`injected (${local.injected.length}/${native.injected.length})`);
+  return parts.length ? `differs: ${parts.join(', ')}` : `match (${local.injected.length} injected, ${local.placed.length} placed)`;
+}
+
 /** The shadow log line: agreement by count and the first differing position (file, body and score). */
 function compare(local, native) {
   const same = (a, b) => a.file === b.file && a.body === b.body && a.score === b.score;
@@ -66,7 +142,7 @@ function compareImages(local, native) {
 }
 
 /**
- * `{ mode, ask(projectId, query, userId, versions), askImages(...) }`, or null when the switch is off or invalid, or the front's
+ * `{ mode, ask(projectId, query, userId, versions), askImages(...), askFilesContext(request) }`, or null when the switch is off or invalid, or the front's
  * listener or secret is missing. `ask` resolves to the hits, or null: the front deferred, failed or lacks the
  * route, so this process searches.
  */
@@ -81,17 +157,23 @@ function createClient({ env = process.env, port = Number(env.NOEVIA_PROJECT_STOR
   // A refusal by the front (401: a wrong secret; 404: a front without the route) is logged once per status: the pair
   // then falls back on every search, which should not go unnoticed.
   const refused = new Set();
-  async function post(body, read) {
+  async function post(body, read, route = 'search') {
     try {
-      const response = await fetchImpl(`http://127.0.0.1:${port}/v1/retrieval/search`, {
+      const response = await fetchImpl(`http://127.0.0.1:${port}/v1/retrieval/${route}`, {
         method: 'POST', redirect: 'error',
         headers: { 'content-type': 'application/json', 'x-noevia-store-token': token },
-        body: JSON.stringify(body),
+        body: typeof body === 'string' ? body : JSON.stringify(body),
         signal: AbortSignal.timeout(deadlineMs),
       });
       if (!response.ok) {
         require('./http.cjs').discardBody(response);
-        if (!refused.has(response.status)) { refused.add(response.status); log(`[rag] the front refused the native search (HTTP ${response.status}); this process searches.`); }
+        const key = `${route} ${response.status}`;
+        if (!refused.has(key)) {
+          refused.add(key);
+          log(route === 'search'
+            ? `[rag] the front refused the native search (HTTP ${response.status}); this process searches.`
+            : `[rag] the front refused the native files context (HTTP ${response.status}); this process composes it.`);
+        }
         return null;
       }
       const value = await require('./http.cjs').readCappedJson(response, MAX_BYTES);
@@ -101,7 +183,9 @@ function createClient({ env = process.env, port = Number(env.NOEVIA_PROJECT_STOR
   const ask = (projectId, query, userId, versions) => post({ user: userId || null, projectId, query, versions }, hitsOf);
   // searchProjectWithImages: `{ text, images, indexed }`, or null.
   const askImages = (projectId, query, userId, versions) => post({ user: userId || null, projectId, query, versions, images: true }, withImagesOf);
-  return { mode: m, ask, askImages };
+  // filesContext: `{ text, placed, injected }`, or null (this process composes). `request` is filesContextRequest's text.
+  const askFilesContext = (request) => (typeof request === 'string' ? post(request, filesContextOf, 'files-context') : Promise.resolve(null));
+  return { mode: m, ask, askImages, askFilesContext };
 }
 
-module.exports = { createClient, mode, compare, compareImages, hitsOf, withImagesOf };
+module.exports = { createClient, mode, compare, compareImages, hitsOf, withImagesOf, filesContextOf, filesContextRequest, compareFilesContext, FILES_CONTEXT_MAX_BYTES };

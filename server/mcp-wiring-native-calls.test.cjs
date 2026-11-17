@@ -13,7 +13,7 @@ const SERVERS = [
   { id: 'open', url: 'http://open.lan:9/mcp', auth: 'none' },
 ];
 const DIRECTORY = [{ id: 'dir-keys', url: 'https://keys.example.test/mcp', auth: 'personal', directory: true, title: 'QA Keys' }];
-const TOOLS = { noevia: ['project_edit_file', 'project_read_file'], nextcloud: ['nc_notes_search_notes'], open: ['open_tool'], 'dir-keys': ['keys_tool'] };
+const TOOLS = { noevia: ['project_edit_file', 'project_read_file', 'project_search'], nextcloud: ['nc_notes_search_notes'], open: ['open_tool'], 'dir-keys': ['keys_tool'] };
 
 function snapshot() {
   const all = [...SERVERS, ...DIRECTORY];
@@ -23,7 +23,7 @@ function snapshot() {
     servers: all.map((s) => ({ id: s.id, url: s.url, auth: s.auth, error: null, discoveredAt: 1, toolCount: TOOLS[s.id].length })), offers, boxes: [] };
 }
 
-async function build({ enabled = true, answer = () => ({ status: 200, body: { text: 'qa text', reduce: true } }) } = {}) {
+async function build({ enabled = true, answer = () => ({ status: 200, body: { text: 'qa text', reduce: true } }), searchVersions = undefined } = {}) {
   const scope = new AsyncLocalStorage();
   const asked = [];
   const transport = [];
@@ -50,6 +50,7 @@ async function build({ enabled = true, answer = () => ({ status: 200, body: { te
     logger: { log() {}, warn() {} },
     directoryCheckMs: 0,
     nativeCalls: { enabled: () => enabled, async call(payload, opts) { asked.push({ payload, signal: opts.signal }); return answer(payload); } },
+    ...(searchVersions === undefined ? {} : { searchVersions }),
   });
   await wiring.discoverMcpTools(true);
   const run = (store, name, serverId, args = { q: 'qa' }, signal) => scope.run(store, () => wiring.executeMcpToolCall(name, args, signal, serverId));
@@ -187,4 +188,42 @@ test('routing stays here: an unknown tool or server is refused before the front 
   assert.equal(await b.run(signedIn(), 'nope', 'open'), 'ERROR: unknown tool "nope" on MCP server "open"');
   assert.equal(await b.run(signedIn(), 'nope'), 'ERROR: unknown tool "nope"');
   assert.equal(b.asked.length, 0);
+});
+
+// Council p21: with NOEVIA_RUST_INAPP_SEARCH=1 the front answers the in-process server's project_search and needs
+// this process's wanted versions (rag.cjs wantedVersions) with the call.
+test('a routed in-process project_search carries the wanted versions when asked for', async () => {
+  const seen = [];
+  const b = await build({ searchVersions: (projectId, userId) => { seen.push([projectId, userId]); return { 'qa.md': 'v2', 'qa-gone.md': null }; } });
+  const store = signedIn({ internalCallProject: { id: 'proj-1' } });
+  assert.equal(await b.run(store, 'project_search', 'noevia', { query: 'qa' }), '[8000] qa text');
+  assert.deepEqual(b.asked[0].payload, { server: 'noevia', name: 'project_search', arguments: { query: 'qa' }, user: 'user-1', workspaceUser: 'user-1', project: 'proj-1', editTarget: null, write: false, nextcloud: null, searchVersions: { 'qa.md': 'v2', 'qa-gone.md': null } });
+  assert.deepEqual(seen, [['proj-1', 'user-1']]);
+  // Another tool of the same server, a call outside a project, another server: nothing added, nothing asked.
+  await b.run(store, 'project_read_file', 'noevia', { name: 'qa.md' });
+  await b.run(signedIn(), 'project_search', 'noevia', { query: 'qa' });
+  await b.run(store, 'open_tool', 'open');
+  for (const asked of b.asked.slice(1)) assert.equal('searchVersions' in asked.payload, false, asked.payload.name);
+  assert.equal(seen.length, 1);
+});
+
+test('without the dependency, or with no versions object, the payload is unchanged', async () => {
+  const store = signedIn({ internalCallProject: { id: 'proj-1' } });
+  for (const searchVersions of [undefined, null, () => null, () => 'v1']) {
+    const b = await build({ searchVersions });
+    await b.run(store, 'project_search', 'noevia', { query: 'qa' });
+    assert.deepEqual(b.asked[0].payload, { server: 'noevia', name: 'project_search', arguments: { query: 'qa' }, user: 'user-1', workspaceUser: 'user-1', project: 'proj-1', editTarget: null, write: false, nextcloud: null });
+  }
+});
+
+test('switched off, the versions are never read', async () => {
+  let read = 0;
+  const b = await build({ enabled: false, searchVersions: () => { read += 1; return {}; } });
+  await b.run(signedIn({ internalCallProject: { id: 'proj-1' } }), 'project_search', 'noevia', { query: 'qa' });
+  assert.equal(b.asked.length, 0);
+  assert.equal(read, 0);
+});
+
+test('rag.cjs wantedVersions: nothing wanted in a fresh process', () => {
+  assert.deepEqual({ ...require('./rag.cjs').wantedVersions('qa-proj', 'qa-user') }, {}); // a null-prototype map (#2886)
 });

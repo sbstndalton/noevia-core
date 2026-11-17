@@ -816,6 +816,9 @@ const mcpWiring = createMcpWiring({
   reduceToolResult, resultCap: TOOL_RESULT_CAP,
   // Track R5: NOEVIA_RUST_MCP_CALLS=1 (off by default) hands each routed tool call to the Rust front.
   nativeCalls: { enabled: () => RUST_MCP_CALLS, call: (payload, opts) => PROJECT_STORE.mcpCall(payload, opts) },
+  // Council p21: NOEVIA_RUST_INAPP_SEARCH=1 (off by default) lets the front answer the in-app project_search;
+  // it needs this process's wanted versions with the call. Unset, no call changes.
+  searchVersions: process.env.NOEVIA_RUST_INAPP_SEARCH === '1' ? (projectId, userId) => rag.wantedVersions(projectId, userId) : null,
 });
 const { state: mcpState, oauthServerIds, accountReady, discoverMcpTools, executeMcpToolCall, operatorServerFor, executeOperatorToolCall } = mcpWiring;
 
