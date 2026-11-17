@@ -40,7 +40,7 @@ function makeRagFetch(extra = {}) {
 function setRagFetch(fn) { const prev = netFetch; netFetch = fn; return prev; }
 // #1762: the test seam (setRagFetch swaps the on-this-network fetch) is only exported under the test runner,
 // so production code cannot reach it (same rule as provider-egress.cjs).
-const testSeam = process.env.NODE_TEST_CONTEXT || process.env.NODE_ENV === 'test' ? { _test: { setRagFetch, makeRagFetch, rerankBackend, rerankState: () => rerank, openIndex } } : {};
+const testSeam = process.env.NODE_TEST_CONTEXT || process.env.NODE_ENV === 'test' ? { _test: { setRagFetch, makeRagFetch, rerankBackend, rerankState: () => rerank, openIndex, latchVersionSwitch: (env) => latchVersionSwitch(env) } } : {};
 // The reranker's backend, built here so a test can drive it without a chat. #1665: `backend` is
 // rerank-target.cjs's 'llamacpp' (POST /v1/rerank) or 'tei' (POST /rerank); both go through ragFetch.
 // #1638: `apiKey` comes from the reranker's effective environment (rerank-settings.cjs), which drops RERANK_API_KEY
@@ -942,7 +942,14 @@ async function textHits(index, qbuf, projectId, query, userId) {
 // and the answer is the first `pool` current hits. Unset (or anything but '1'): the filter after the LIMIT, as before.
 // The front's native search (noevia-rs project-retrieval VersionCut) reads the same variable.
 const CURRENT_SQL = " AND NOT EXISTS (SELECT 1 FROM json_each(?) w WHERE w.key = c.file AND (w.type = 'null' OR w.value IS NOT c.version))";
-const versionsInSql = () => process.env.NOEVIA_SEARCH_VERSIONS_IN_SQL === '1';
+// noevia#2891: read ONCE, when this module loads, as the front reads its copy once at its start (native_retrieval
+// KNOBS). Both processes start from the one container environment, so they hold the same value for their whole
+// lives and a shadow comparison never sees one side filtering in SQL and the other after the LIMIT.
+const versionSwitchFrom = (env) => env.NOEVIA_SEARCH_VERSIONS_IN_SQL === '1';
+let versionSwitch = versionSwitchFrom(process.env);
+const versionsInSql = () => versionSwitch;
+// Test seam (and the Node recorder of noevia-rs): read the switch again from `env`.
+function latchVersionSwitch(env = process.env) { versionSwitch = versionSwitchFrom(env); return versionSwitch; }
 async function textHitsConfigured(index,qbuf,projectId,query,userId,rerank) {
   const inSql = versionsInSql();
   const limit = (rerank ? rerank.pool : TOP_K) * 4;
@@ -1312,7 +1319,9 @@ function dropIndexSlot(entry, target) {
   return withIndex(entry, (index) => index.db.transaction(() => slots.dropSlot(index.db, target))());
 }
 
-// Council p19 (rust-retrieval.cjs askFilesContext): with NOEVIA_RUST_RETRIEVAL on, the paired front composes the files
+// Council p19 (rust-retrieval.cjs askFilesContext): with NOEVIA_RUST_FILES_CONTEXT on (its own switch, noevia#2844:
+// the client's `filesContext` mode; unset, this function is filesContext itself whatever NOEVIA_RUST_RETRIEVAL says),
+// the paired front composes the files
 // context (its native filesContext, which runs the native search itself, past the same account and tombstone guards,
 // with this process's wanted versions); a deferral or any failure is this process's own filesContext, unchanged.
 // shadow: this process answers, and the front composes beside it over the excerpts this process placed (no second
@@ -1321,12 +1330,13 @@ function dropIndexSlot(entry, target) {
 // account) and a request the client will not send stay here. Defined above filesContext: the tests run that body as a
 // slice.
 async function filesContextRouted(projectId, files, query, userId, onSources, options = {}) {
-  const native = nativeSearch && userId && typeof nativeSearch.askFilesContext === 'function' ? nativeSearch : null;
+  const routed = nativeSearch && (nativeSearch.filesContext === 'on' || nativeSearch.filesContext === 'shadow');
+  const native = routed && userId && typeof nativeSearch.askFilesContext === 'function' ? nativeSearch : null;
   const withImages = options?.images === true && typeof options?.onImages === 'function';
   if (!native || !Array.isArray(files) || files.length === 0) return filesContext(projectId, files, query, userId, onSources, options);
   const client = require('./rust-retrieval.cjs');
   const attached = options?.attached === true;
-  if (native.mode === 'on') {
+  if (native.filesContext === 'on') {
     const request = client.filesContextRequest({ projectId, files, query, userId, attached, images: withImages, versions: wantedVersions(projectId, userId) });
     const theirs = request && await native.askFilesContext(request);
     if (theirs && (withImages || !theirs.images)) {
@@ -1342,7 +1352,7 @@ async function filesContextRouted(projectId, files, query, userId, onSources, op
     if (typeof onSources === 'function') onSources(placed, injected);
   };
   const text = await filesContext(projectId, files, query, userId, report, options);
-  if (native.mode === 'shadow' && typeof text === 'string' && reported) {
+  if (typeof text === 'string' && reported) {
     const hits = reported.injected.filter((e) => e.kind === 'excerpt');
     const request = client.filesContextRequest({ projectId, files, query, userId, attached, versions: wantedVersions(projectId, userId), hits });
     if (request) {

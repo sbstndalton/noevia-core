@@ -101,7 +101,7 @@ dbTest('on: the front answers and this process does not search; a deferral falls
   const before = rag.embeds;
   assert.deepEqual(await rag.searchProject('qa-proj', 'alpha', USER), front);
   assert.equal(rag.embeds, before, 'this process embedded nothing');
-  assert.deepEqual(asked[0], ['qa-proj', 'alpha', USER, {}]);
+  assert.deepEqual([...asked[0].slice(0, 3), { ...asked[0][3] }], ['qa-proj', 'alpha', USER, {}]); // wantedVersions has no prototype (#2886)
   rag.configureNativeSearch({ mode: 'on', ask: async () => null });
   assert.deepEqual(await rag.searchProject('qa-proj', 'alpha', USER), local);
   assert.equal(rag.embeds, before + 1, 'a deferral searches here');
@@ -225,7 +225,7 @@ dbTest('image search: on answers from the front, a deferral searches here, shado
     const before = rag.embeds;
     assert.deepEqual(await rag.searchProjectWithImages('qa-proj', 'alpha', USER), front);
     assert.equal(rag.embeds, before);
-    assert.deepEqual(asked[0], ['qa-proj', 'alpha', USER, {}]);
+    assert.deepEqual([...asked[0].slice(0, 3), { ...asked[0][3] }], ['qa-proj', 'alpha', USER, {}]); // wantedVersions has no prototype (#2886)
     rag.configureNativeSearch({ mode: 'on', ask: async () => null, askImages: async () => null });
     assert.deepEqual(await rag.searchProjectWithImages('qa-proj', 'alpha', USER), local);
     const lines = [];
@@ -309,7 +309,8 @@ test('askFilesContext posts the request text to the files-context route; refusal
   const lines = [];
   let answer = { status: 200, body: { text: 'T', placed: [], injected: [] } };
   const fetchImpl = async (url, init) => { seen.push({ url, init }); return new Response(JSON.stringify(answer.body), { status: answer.status }); };
-  const client = retrieval.createClient({ env: { NOEVIA_RUST_RETRIEVAL: 'on' }, port: 4567, token: TOKEN, fetchImpl, log: (l) => lines.push(l) });
+  const client = retrieval.createClient({ env: { NOEVIA_RUST_RETRIEVAL: 'on', NOEVIA_RUST_FILES_CONTEXT: 'on' }, port: 4567, token: TOKEN, fetchImpl, log: (l) => lines.push(l) });
+  assert.equal(client.filesContext, 'on');
   const request = retrieval.filesContextRequest({ projectId: 'qa-proj', files: [small('qa-a.md', 'zebra')], query: 'q', userId: USER });
   assert.deepEqual(await client.askFilesContext(request), { text: 'T', placed: [], injected: [] });
   assert.equal(seen[0].url, 'http://127.0.0.1:4567/v1/retrieval/files-context');
@@ -318,8 +319,10 @@ test('askFilesContext posts the request text to the files-context route; refusal
   assert.equal(await client.askFilesContext(null), null);
   assert.equal(seen.length, 1, 'no request is sent for a request the builder refused');
   answer = { status: 404, body: {} };
-  for (let i = 0; i < 2; i++) assert.equal(await client.askFilesContext(request), null);
-  assert.equal(await client.ask('qa-proj', 'q', USER, {}), null);
+  for (let i = 0; i < 3; i++) assert.equal(await client.askFilesContext(request), null);
+  assert.equal(seen.length, 2, 'a front without the route (404) is asked once, not again (noevia#2844)');
+  for (let i = 0; i < 2; i++) assert.equal(await client.ask('qa-proj', 'q', USER, {}), null);
+  assert.equal(seen.length, 4, 'the search route is asked every time, as before');
   assert.deepEqual(lines, [
     '[rag] the front refused the native files context (HTTP 404); this process composes it.',
     '[rag] the front refused the native search (HTTP 404); this process searches.',
@@ -338,7 +341,7 @@ dbTest('filesContext: on, the front composes, onImages then onSources get its ha
   const entry = { file: 'qa-front.md', body: 'qa', kind: 'file' };
   const asked = [];
   const front = { text: 'QA FRONT', placed: [entry], injected: [entry] };
-  rag.configureNativeSearch({ mode: 'on', ask: async () => null, askFilesContext: async (r) => { asked.push(JSON.parse(r)); return front; } });
+  rag.configureNativeSearch({ mode: 'on', filesContext: 'on', ask: async () => null, askFilesContext: async (r) => { asked.push(JSON.parse(r)); return front; } });
   try {
     let got = null;
     assert.equal(await rag.filesContext('qa-proj', files, 'what is in qa-a.md?', USER, (p, i) => { got = { p, i }; }, { attached: true }), 'QA FRONT');
@@ -352,7 +355,7 @@ dbTest('filesContext: on, the front composes, onImages then onSources get its ha
     assert.equal(await rag.filesContext('qa-proj', files, 'q', null, null), await (async () => { rag.configureNativeSearch(null); return rag.filesContext('qa-proj', files, 'q', null, null); })());
     const image = { file: 'qa-a.md', kind: 'image', meta: { figure: 1 }, label: 'qa label', hash: 'qa-hash', score: 0.25 };
     const frontImages = { ...front, images: { hits: [image], indexed: [{ file: 'qa-a.md', kind: 'image', meta: { figure: 1 } }] } };
-    rag.configureNativeSearch({ mode: 'on', ask: async () => null, askFilesContext: async (r) => { asked.push(JSON.parse(r)); return frontImages; } });
+    rag.configureNativeSearch({ mode: 'on', filesContext: 'on', ask: async () => null, askFilesContext: async (r) => { asked.push(JSON.parse(r)); return frontImages; } });
     assert.equal(await rag.filesContext('qa-proj', [], 'q', USER, null), null);
     assert.equal(asked.length, 1);
     // A multimodal turn: images asked, onImages before onSources, with the front's image half.
@@ -362,11 +365,11 @@ dbTest('filesContext: on, the front composes, onImages then onSources get its ha
     assert.deepEqual(calls, [frontImages.images, 'sources']);
     // The front answered no image half (no index can run there): onImages is not called, as rag.cjs does not.
     calls.length = 0;
-    rag.configureNativeSearch({ mode: 'on', ask: async () => null, askFilesContext: async () => front });
+    rag.configureNativeSearch({ mode: 'on', filesContext: 'on', ask: async () => null, askFilesContext: async () => front });
     assert.equal(await rag.filesContext('qa-proj', files, 'q', USER, () => calls.push('sources'), { images: true, onImages: (found) => calls.push(found) }), 'QA FRONT');
     assert.deepEqual(calls, ['sources']);
     // A deferral (null) is this process's own answer, byte for byte.
-    rag.configureNativeSearch({ mode: 'on', ask: async () => null, askFilesContext: async () => null });
+    rag.configureNativeSearch({ mode: 'on', filesContext: 'on', ask: async () => null, askFilesContext: async () => null });
     assert.equal(await rag.filesContext('qa-proj', files, 'what is in qa-a.md?', USER, null), local);
   } finally { rag.configureNativeSearch(null); }
 });
@@ -382,7 +385,7 @@ dbTest('filesContext shadow: this process answers; the front composes over the e
   const asked = [];
   try {
     const entry = { file: 'qa-a.md', body: 'zebra note', kind: 'file' };
-    rag.configureNativeSearch({ mode: 'shadow', ask: async () => null, askFilesContext: async (r) => { asked.push(JSON.parse(r)); return { text: local, placed: [], injected: [entry] }; } });
+    rag.configureNativeSearch({ mode: 'shadow', filesContext: 'shadow', ask: async () => null, askFilesContext: async (r) => { asked.push(JSON.parse(r)); return { text: local, placed: [], injected: [entry] }; } });
     let reported = null;
     assert.equal(await rag.filesContext('qa-proj', files, 'q', USER, (p, i) => { reported = { p, i }; }), local);
     assert.deepEqual(reported, { p: [], i: [entry] });
@@ -390,9 +393,64 @@ dbTest('filesContext shadow: this process answers; the front composes over the e
     assert.deepEqual(asked[0].hits, [], 'compose only, over this process\'s (no) excerpts');
     assert.deepEqual(lines.filter((l) => l.includes('files context')), ['[rag] native files context shadow: match (1 injected, 0 placed)']);
     lines.length = 0;
-    rag.configureNativeSearch({ mode: 'shadow', ask: async () => null, askFilesContext: async () => null });
+    rag.configureNativeSearch({ mode: 'shadow', filesContext: 'shadow', ask: async () => null, askFilesContext: async () => null });
     assert.equal(await rag.filesContext('qa-proj', files, 'q', USER, null), local);
     await new Promise((r) => setImmediate(r));
     assert.deepEqual(lines.filter((l) => l.includes('files context')), ['[rag] native files context shadow: native deferred']);
+  } finally { console.warn = warn; rag.configureNativeSearch(null); }
+});
+
+// noevia#2844: the files-context hand-over has its own switch. With only NOEVIA_RUST_RETRIEVAL set (production's
+// state when this landed) nothing about rag.filesContext changes: no request, no log line, the same text and lists.
+test('NOEVIA_RUST_FILES_CONTEXT: unset, off and unknown are off; it never goes further than the retrieval switch', () => {
+  const m = (r, f) => retrieval.filesContextMode({ NOEVIA_RUST_RETRIEVAL: r, NOEVIA_RUST_FILES_CONTEXT: f });
+  for (const r of [undefined, '', 'off', 'shadow', 'on']) for (const f of [undefined, '', 'off', ' OFF ']) assert.equal(m(r, f), 'off', `${r}/${f}`);
+  for (const f of ['shadow', 'on', ' On ']) { assert.equal(m(undefined, f), 'off'); assert.equal(m('off', f), 'off'); assert.equal(m('nonsense', f), 'off'); }
+  assert.equal(m('on', 'on'), 'on');
+  assert.equal(m('on', ' Shadow '), 'shadow');
+  assert.equal(m('shadow', 'on'), 'shadow');
+  assert.equal(m('shadow', 'shadow'), 'shadow');
+  for (const f of ['1', 'true', 'yes', 'native']) assert.equal(m('on', f), null, f);
+  const lines = [];
+  const make = (env) => retrieval.createClient({ env, port: 4567, token: TOKEN, fetchImpl: async () => { throw new Error('not asked'); }, log: (l) => lines.push(l) });
+  for (const f of [undefined, '', 'off']) {
+    const client = make({ NOEVIA_RUST_RETRIEVAL: 'on', NOEVIA_RUST_FILES_CONTEXT: f });
+    assert.deepEqual(Object.keys(client).sort(), ['ask', 'askImages', 'mode'], 'the client of today, nothing added');
+  }
+  assert.deepEqual(lines, []);
+  assert.deepEqual(Object.keys(make({ NOEVIA_RUST_RETRIEVAL: 'on', NOEVIA_RUST_FILES_CONTEXT: '1' })).sort(), ['ask', 'askImages', 'mode']);
+  assert.deepEqual(lines, ['[rag] NOEVIA_RUST_FILES_CONTEXT must be off, shadow or on; the native files context stays off.']);
+  assert.equal(make({ NOEVIA_RUST_FILES_CONTEXT: 'on' }), null, 'without the retrieval switch there is no client at all');
+  assert.equal(make({ NOEVIA_RUST_RETRIEVAL: 'shadow', NOEVIA_RUST_FILES_CONTEXT: 'on' }).filesContext, 'shadow');
+});
+
+dbTest('filesContext with only NOEVIA_RUST_RETRIEVAL on or shadow: the front is never asked and nothing is logged (noevia#2844)', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qa-2844-files-'));
+  const rag = freshRag(dir);
+  const files = [small('qa-a.md', 'zebra note'), small('qa-b.md', 'walrus note')];
+  let want = null;
+  const local = await rag.filesContext('qa-proj', files, 'what is in qa-a.md?', USER, (p, i) => { want = { p, i }; });
+  const lines = [];
+  const warn = console.warn;
+  console.warn = (l) => lines.push(String(l));
+  let asked = 0;
+  const front = { text: 'QA FRONT', placed: [], injected: [] };
+  try {
+    for (const mode of ['on', 'shadow']) {
+      // What createClient builds without the files-context switch, and a client that carries the function anyway.
+      for (const client of [
+        { mode, ask: async () => null, askImages: async () => null },
+        { mode, ask: async () => null, askFilesContext: async () => { asked += 1; return front; } },
+        { mode, filesContext: 'off', ask: async () => null, askFilesContext: async () => { asked += 1; return front; } },
+      ]) {
+        rag.configureNativeSearch(client);
+        let got = null;
+        assert.equal(await rag.filesContext('qa-proj', files, 'what is in qa-a.md?', USER, (p, i) => { got = { p, i }; }), local);
+        assert.deepEqual(got, want);
+        await new Promise((r) => setImmediate(r));
+      }
+    }
+    assert.equal(asked, 0);
+    assert.deepEqual(lines.filter((l) => l.includes('files context')), []);
   } finally { console.warn = warn; rag.configureNativeSearch(null); }
 });

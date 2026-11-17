@@ -63,14 +63,10 @@ function freshRag(dir, active) {
   return rag;
 }
 
-async function withSwitch(value, fn) {
-  const before = process.env.NOEVIA_SEARCH_VERSIONS_IN_SQL;
-  if (value === undefined) delete process.env.NOEVIA_SEARCH_VERSIONS_IN_SQL;
-  else process.env.NOEVIA_SEARCH_VERSIONS_IN_SQL = value;
-  try { return await fn(); } finally {
-    if (before === undefined) delete process.env.NOEVIA_SEARCH_VERSIONS_IN_SQL;
-    else process.env.NOEVIA_SEARCH_VERSIONS_IN_SQL = before;
-  }
+// rag.cjs reads the switch once, when it loads (noevia#2891); `rag._test.latchVersionSwitch` is that read again.
+async function withSwitch(rag, value, fn) {
+  rag._test.latchVersionSwitch(value === undefined ? {} : { NOEVIA_SEARCH_VERSIONS_IN_SQL: value });
+  try { return await fn(); } finally { rag._test.latchVersionSwitch({}); }
 }
 
 dbTest('#2518: a pending delete whose chunks fill the window hides every current hit unless the filter is in the SQL', async () => {
@@ -86,7 +82,7 @@ dbTest('#2518: a pending delete whose chunks fill the window hides every current
       const r = await rag.indexProjectFile(PROJECT, file, text, USER);
       assert.notEqual(r?.ok, false, `indexing ${file}`);
     }
-    const before = await withSwitch(undefined, () => rag.searchProject(PROJECT, 'hotel', USER));
+    const before = await withSwitch(rag, undefined, () => rag.searchProject(PROJECT, 'hotel', USER));
     assert.ok(before.length > 0 && before.every((h) => h.file === 'qa-stale.md'), 'qa-stale.md holds the strongest chunks');
     // A delete that cannot open the index (the account is briefly inactive): the rows stay, the null version stays.
     active = false;
@@ -94,25 +90,25 @@ dbTest('#2518: a pending delete whose chunks fill the window hides every current
     active = true;
     assert.deepEqual(rag.wantedVersions(PROJECT, USER), Object.assign(Object.create(null), { 'qa-stale.md': null }));
 
-    const today = await withSwitch(undefined, () => rag.searchProject(PROJECT, 'hotel', USER));
+    const today = await withSwitch(rag, undefined, () => rag.searchProject(PROJECT, 'hotel', USER));
     assert.deepEqual(today, [], 'the bug: 24 stale rows fill the window, the filter leaves nothing');
     for (const other of ['', '0', 'true', 'on', ' 1', '1 ']) {
-      assert.deepEqual(await withSwitch(other, () => rag.searchProject(PROJECT, 'hotel', USER)), [], `switch ${JSON.stringify(other)} is off`);
+      assert.deepEqual(await withSwitch(rag, other, () => rag.searchProject(PROJECT, 'hotel', USER)), [], `switch ${JSON.stringify(other)} is off`);
     }
-    const fixed = await withSwitch('1', () => rag.searchProject(PROJECT, 'hotel', USER));
+    const fixed = await withSwitch(rag, '1', () => rag.searchProject(PROJECT, 'hotel', USER));
     assert.ok(fixed.length > 0 && fixed.length <= 6, 'current hits come back');
     assert.ok(fixed.every((h) => h.file !== 'qa-stale.md'), 'no chunk of the pending delete');
     assert.ok(fixed.some((h) => h.file === 'qa-fresh.md'));
-    const withImages = await withSwitch('1', () => rag.searchProjectWithImages(PROJECT, 'hotel', USER));
+    const withImages = await withSwitch(rag, '1', () => rag.searchProjectWithImages(PROJECT, 'hotel', USER));
     assert.deepEqual(withImages.text, fixed, 'the text half of the images search takes the same cut');
 
     // The oracle: finish the delete; the plain search over the index without the file is the fixed answer.
     rag.deleteProjectFile(PROJECT, 'qa-stale.md', USER);
     assert.deepEqual({ ...rag.wantedVersions(PROJECT, USER) }, {});
-    const after = await withSwitch(undefined, () => rag.searchProject(PROJECT, 'hotel', USER));
+    const after = await withSwitch(rag, undefined, () => rag.searchProject(PROJECT, 'hotel', USER));
     assert.deepEqual(fixed, after);
     // Nothing pending: the switch changes nothing.
-    assert.deepEqual(await withSwitch('1', () => rag.searchProject(PROJECT, 'hotel', USER)), after);
+    assert.deepEqual(await withSwitch(rag, '1', () => rag.searchProject(PROJECT, 'hotel', USER)), after);
   } finally {
     console.warn = warn;
   }
@@ -135,12 +131,46 @@ dbTest('#2518: file names that need JSON escapes match as names in the SQL filte
     rag.deleteProjectFile(PROJECT, '__proto__', USER);
     active = true;
     const pending = rag.wantedVersions(PROJECT, USER);
-    assert.deepEqual(Object.keys(pending).sort(), [odd, '__proto__'].sort());
-    const fixed = await withSwitch('1', () => rag.searchProject(PROJECT, 'echo', USER));
+    // The two pending deletes are the null ones (a file still tracked for another reason has its version).
+    assert.deepEqual(Object.keys(pending).filter((k) => pending[k] === null).sort(), [odd, '__proto__'].sort());
+    const fixed = await withSwitch(rag, '1', () => rag.searchProject(PROJECT, 'echo', USER));
     assert.ok(fixed.length > 0 && fixed.every((h) => h.file === 'qa-plain.md'), JSON.stringify(fixed.map((h) => h.file)));
-    const today = await withSwitch(undefined, () => rag.searchProject(PROJECT, 'echo', USER));
+    const today = await withSwitch(rag, undefined, () => rag.searchProject(PROJECT, 'echo', USER));
     assert.ok(today.every((h) => h.file === 'qa-plain.md'), 'the filter after the LIMIT agrees on which files are current');
   } finally {
     console.warn = warn;
   }
+});
+
+// noevia#2891: the front reads the switch once at its start; so does this process, when rag.cjs loads. A value
+// that appears in (or leaves) process.env later changes nothing, so the two processes cannot drift apart mid-life.
+dbTest('#2891: the switch is read once, when rag.cjs loads; a later change of the environment does nothing', async () => {
+  // The texts of the first test: qa-stale.md holds the strongest 'hotel' chunks and fills the window.
+  const stale = Array.from({ length: 9 }, (_, k) => prose(60, k * 13 + 3, 'hotel', 2) + ' ' + VOCAB[k % 8] + ' qa marker ' + k + '.').join('\n\n');
+  const texts = { 'qa-stale.md': stale, 'qa-fresh.md': prose(50, 6, 'hotel', 4), 'qa-other.md': prose(60, 1) };
+  const run = async (atLoad, later) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qa-rag-2891-'));
+    let active = true;
+    if (atLoad === undefined) delete process.env.NOEVIA_SEARCH_VERSIONS_IN_SQL; else process.env.NOEVIA_SEARCH_VERSIONS_IN_SQL = atLoad;
+    try {
+      const rag = freshRag(dir, () => active);
+      for (const [file, text] of Object.entries(texts)) await rag.indexProjectFile(PROJECT, file, text, USER);
+      active = false;
+      rag.deleteProjectFile(PROJECT, 'qa-stale.md', USER);
+      active = true;
+      if (later === undefined) delete process.env.NOEVIA_SEARCH_VERSIONS_IN_SQL; else process.env.NOEVIA_SEARCH_VERSIONS_IN_SQL = later;
+      return (await rag.searchProject(PROJECT, 'hotel', USER)).map((h) => h.file);
+    } finally { delete process.env.NOEVIA_SEARCH_VERSIONS_IN_SQL; }
+  };
+  const warn = console.warn;
+  console.warn = () => {};
+  try {
+    const unset = await run(undefined, undefined);
+    const set = await run('1', '1');
+    assert.deepEqual(unset, [], 'the #2518 case: the stale file fills the window');
+    assert.ok(set.length > 0 && set.every((f) => f !== 'qa-stale.md'), JSON.stringify(set));
+    assert.deepEqual(await run(undefined, '1'), unset, 'set after the load: still the filter after the LIMIT');
+    assert.deepEqual(await run('1', undefined), set, 'removed after the load: still the filter in the SQL');
+    assert.deepEqual(await run('1', '0'), set);
+  } finally { console.warn = warn; }
 });

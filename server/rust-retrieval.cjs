@@ -8,11 +8,15 @@
 //   on                                 the front answers, unless it defers (the reranker is on, the target embeds
 //                                      on the shared engine, ...) or cannot be reached: then this process searches.
 // Council p19: rag.cjs filesContext asks the same front's native filesContext (`POST /v1/retrieval/files-context`,
-// token rust-files-context-v1) under the same switch: on, the front composes the files context (and searches natively
-// when a file is large); shadow, this process answers and the front composes over this process's own excerpts beside
-// it (no second embed), with one log line saying whether the two agree (no text). With images (#1726, a multimodal turn)
-// the front runs searchProjectWithImages too and answers `images: { hits, indexed }` for onImages. The shared index (no
-// account), a file that is not a plain record and a request past FILES_CONTEXT_MAX_BYTES stay this process's.
+// token rust-files-context-v1) under a switch of its own, NOEVIA_RUST_FILES_CONTEXT (noevia#2844; unset, empty, off
+// or anything unknown = off: rag.filesContext is this process's, and the front is never asked, whatever
+// NOEVIA_RUST_RETRIEVAL says). It only counts while NOEVIA_RUST_RETRIEVAL is shadow or on, and never goes further
+// than it (retrieval shadow + files context on = shadow): on, the front composes the files context (and searches
+// natively when a file is large); shadow, this process answers and the front composes over this process's own
+// excerpts beside it (no second embed), with one log line saying whether the two agree (no text). With images
+// (#1726, a multimodal turn) the front runs searchProjectWithImages too and answers `images: { hits, indexed }` for
+// onImages. The shared index (no account), a file that is not a plain record and a request past
+// FILES_CONTEXT_MAX_BYTES stay this process's. A front without the route (404) is asked once, not again.
 // The request carries this process's wanted versions for the project's files (rag.cjs fileVersions), so a file
 // it is re-indexing is filtered there as here. Only the front's own loopback listener with the per-start secret; a
 // front without the route answers 404, which is a deferral like any other.
@@ -28,6 +32,16 @@ function mode(env = process.env) {
   const raw = String(env.NOEVIA_RUST_RETRIEVAL ?? '').trim().toLowerCase();
   if (raw === '') return 'off';
   return MODES.has(raw) ? raw : null;
+}
+
+// NOEVIA_RUST_FILES_CONTEXT under the retrieval mode `m` ('shadow' or 'on'): 'off', 'shadow' or 'on'; null = a value
+// that is none of them (logged by createClient, and off).
+function filesContextMode(env = process.env, m = mode(env)) {
+  const raw = String(env.NOEVIA_RUST_FILES_CONTEXT ?? '').trim().toLowerCase();
+  if (raw === '' || raw === 'off') return 'off';
+  if (!MODES.has(raw)) return null;
+  if (m !== 'on' && m !== 'shadow') return 'off';
+  return m === 'shadow' ? 'shadow' : raw;
 }
 
 // A hit as searchProject returns it: { file, body, score } with a string file and body and a finite score.
@@ -142,8 +156,9 @@ function compareImages(local, native) {
 }
 
 /**
- * `{ mode, ask(projectId, query, userId, versions), askImages(...), askFilesContext(request) }`, or null when the switch is off or invalid, or the front's
- * listener or secret is missing. `ask` resolves to the hits, or null: the front deferred, failed or lacks the
+ * `{ mode, ask(projectId, query, userId, versions), askImages(...) }`, or null when the switch is off or invalid, or the front's
+ * listener or secret is missing. With NOEVIA_RUST_FILES_CONTEXT shadow or on also `filesContext` (that mode) and
+ * `askFilesContext(request)`; without it neither is there, and rag.filesContext never asks the front. `ask` resolves to the hits, or null: the front deferred, failed or lacks the
  * route, so this process searches.
  */
 function createClient({ env = process.env, port = Number(env.NOEVIA_PROJECT_STORE_PORT), token = '', fetchImpl = globalThis.fetch, log = (line) => console.warn(line), deadlineMs = DEADLINE_MS } = {}) {
@@ -157,7 +172,10 @@ function createClient({ env = process.env, port = Number(env.NOEVIA_PROJECT_STOR
   // A refusal by the front (401: a wrong secret; 404: a front without the route) is logged once per status: the pair
   // then falls back on every search, which should not go unnoticed.
   const refused = new Set();
+  // A files-context route the front does not have (404, an older front) is not asked again by this process.
+  const absent = new Set();
   async function post(body, read, route = 'search') {
+    if (absent.has(route)) return null;
     try {
       const response = await fetchImpl(`http://127.0.0.1:${port}/v1/retrieval/${route}`, {
         method: 'POST', redirect: 'error',
@@ -174,6 +192,7 @@ function createClient({ env = process.env, port = Number(env.NOEVIA_PROJECT_STOR
             ? `[rag] the front refused the native search (HTTP ${response.status}); this process searches.`
             : `[rag] the front refused the native files context (HTTP ${response.status}); this process composes it.`);
         }
+        if (response.status === 404 && route !== 'search') absent.add(route);
         return null;
       }
       const value = await require('./http.cjs').readCappedJson(response, MAX_BYTES);
@@ -185,7 +204,10 @@ function createClient({ env = process.env, port = Number(env.NOEVIA_PROJECT_STOR
   const askImages = (projectId, query, userId, versions) => post({ user: userId || null, projectId, query, versions, images: true }, withImagesOf);
   // filesContext: `{ text, placed, injected }`, or null (this process composes). `request` is filesContextRequest's text.
   const askFilesContext = (request) => (typeof request === 'string' ? post(request, filesContextOf, 'files-context') : Promise.resolve(null));
-  return { mode: m, ask, askImages, askFilesContext };
+  const fc = filesContextMode(env, m);
+  if (fc === null) log('[rag] NOEVIA_RUST_FILES_CONTEXT must be off, shadow or on; the native files context stays off.');
+  if (fc !== 'on' && fc !== 'shadow') return { mode: m, ask, askImages };
+  return { mode: m, ask, askImages, filesContext: fc, askFilesContext };
 }
 
-module.exports = { createClient, mode, compare, compareImages, hitsOf, withImagesOf, filesContextOf, filesContextRequest, compareFilesContext, FILES_CONTEXT_MAX_BYTES };
+module.exports = { createClient, mode, filesContextMode, compare, compareImages, hitsOf, withImagesOf, filesContextOf, filesContextRequest, compareFilesContext, FILES_CONTEXT_MAX_BYTES };
