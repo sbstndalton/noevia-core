@@ -49,9 +49,9 @@ function setup(t, { coordinated, afterRead = null }) {
     ownKeys() { return Reflect.ownKeys(ws[field]); },
     getOwnPropertyDescriptor(_t, prop) { const d = Reflect.getOwnPropertyDescriptor(ws[field], prop); return d && { ...d, configurable: true }; },
   });
-  const store = createProjectStore({ fs, path, reasoningEffort: { validEffort: () => true }, projectAppearance: () => ({}), rag: {}, storageClient: { isBrowsable: () => false },
+  const store = createProjectStore({ fs, path, rag: {}, storageClient: { isBrowsable: () => false },
     documentSources: {}, authService: {}, currentWorkspace: () => ws, PROJECTS: view('projects'), FREE_CHATS: view('freeChats'),
-    sanitizeToolboxes: (b) => b, defaultToolboxes: () => ['core'], PROJECT_ROOT_FOLDER: 'root', createProjectFolder: async () => null, projectSweep: { afterDelete: async () => {} } });
+    PROJECT_ROOT_FOLDER: 'root', createProjectFolder: async () => null });
   const disk = {
     free: () => JSON.parse(fs.readFileSync(freeFile, 'utf8')).find((c) => c.id === 'f1'),
     project: () => JSON.parse(fs.readFileSync(projectsFile, 'utf8')).projects[0].chats.find((c) => c.id === 'c1'),

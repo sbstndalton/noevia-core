@@ -5,8 +5,8 @@
 // (POST /api/projects/{id}/assets, GET and DELETE /api/projects/{id}/assets/{assetId}); the second
 // its chat list (GET and POST /api/projects/{id}/chats); the third the free-chat list (GET and POST
 // /api/freechats). A chat's delete (DELETE /api/freechats/{id}, DELETE /api/projects/{id}/chats/{c})
-// is the front's too since #1071 slice 6: one store operation (chat_delete) that Node's own
-// remaining deletes (the retention sweep, a project's purge) call as well.
+// is the front's too since #1071 slice 6: one store operation (chat_delete). Node has no delete of
+// its own left (the retention sweep and a project's purge are the front's; R10a removed Node's copies).
 //
 // Permanent since sbstndalton/noevia#1071: the switch NOEVIA_RUST_PROJECTS and the supervisor's
 // confirmations of each slice (NOEVIA_RUST_PROJECTS_CONFIRMED, NOEVIA_RUST_PROJECT_CHATS_CONFIRMED,

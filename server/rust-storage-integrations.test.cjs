@@ -2,8 +2,9 @@
 // #2190: the storage folder write, the connection test and the Nextcloud sign-in are the Rust
 // front's (noevia-rs bins/noevia-server storage_integration_routes.rs, tested there through real
 // HTTP with synthetic Nextcloud, WebDAV and S3 servers). Node refuses the five POSTs before
-// authentication, reads a Rust-saved storage row (sealed the same way) on its next use, and ends a
-// storage hold when the Rust front proves the saved login. Synthetic accounts and secrets only.
+// authentication and reads a Rust-saved storage row (sealed the same way) on its next use. The storage
+// hold and the login proofs that end it are the front's alone (server_projects::storage_latch).
+// Synthetic accounts and secrets only.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -58,45 +59,6 @@ test('golden vector: Node seals and opens exactly as the Rust front', () => {
   assert.equal(`enc:v2:${Buffer.concat([NONCE, gcm.getAuthTag(), body]).toString('base64url')}`, GOLDEN);
   assert.equal(envelope.open(KEY, null, GOLDEN, A).plain, 'synthetic-app-password');
   assert.throws(() => envelope.open(KEY, null, GOLDEN, 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'));
-});
-
-test('the proof reader re-reads the file when it changes and falls back to none when it cannot', () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'noevia-proofs-'));
-  try {
-    const proofOf = owned.createProofReader(dir);
-    assert.equal(proofOf(A), null);
-    const file = path.join(dir, owned.PROOFS_FILE);
-    const write = (doc) => { fs.writeFileSync(`${file}.tmp`, typeof doc === 'string' ? doc : JSON.stringify(doc)); fs.renameSync(`${file}.tmp`, file); };
-    write({ version: 1, proofs: { [A]: 1000 } });
-    assert.equal(proofOf(A), 1000);
-    assert.equal(proofOf('other'), null);
-    write({ version: 1, proofs: { [A]: 2000, other: 'x' } });
-    assert.equal(proofOf(A), 2000, 'a new write is seen on the next use');
-    assert.equal(proofOf('other'), null, 'a non-number is no proof');
-    write('{not json');
-    assert.equal(proofOf(A), null, 'an unreadable file proves nothing (never the last good value)');
-  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
-});
-
-test('the storage latch ends a hold set before a proof, never one set after it', () => {
-  const { createStorageLatch } = require('./storage-latch.cjs');
-  const CONN = { kind: 'nextcloud', baseUrl: 'https://cloud.example/remote.php/dav/files/ada', username: 'ada', secret: 'synthetic-app-pw' };
-  let clock = 100; let proof = null;
-  const latch = createStorageLatch({ now: () => clock, proofOf: (userId) => (userId === 'u1' ? proof : null) });
-  latch.note('u1', CONN, { kind: 'login' });
-  latch.note('u2', CONN, { kind: 'login' });
-  assert.deepEqual(latch.blocked('u1', CONN), { kind: 'login' });
-  proof = 99;
-  assert.deepEqual(latch.blocked('u1', CONN), { kind: 'login' }, 'an older proof does not end a newer hold');
-  proof = 150;
-  assert.equal(latch.blocked('u1', CONN), null, 'the proof ends the hold');
-  assert.deepEqual(latch.blocked('u2', CONN), { kind: 'login' }, 'another account keeps its hold (tenant isolation)');
-  clock = 200;
-  latch.note('u1', CONN, { kind: 'throttled', retryAfter: 30 });
-  assert.deepEqual(latch.blocked('u1', CONN), { kind: 'throttled', retryAfter: 30 }, 'a hold after the proof stays');
-  const broken = createStorageLatch({ now: () => 0, proofOf: () => { throw new Error('unreadable'); } });
-  broken.note('u1', CONN, { kind: 'login' });
-  assert.deepEqual(broken.blocked('u1', CONN), { kind: 'login' }, 'a proof that cannot be read changes nothing');
 });
 
 // ── through the real router and database ──────────────────────────────────────

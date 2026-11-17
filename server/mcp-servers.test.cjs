@@ -121,40 +121,8 @@ test('a sync with no attached folders keeps uploads and drops folder-derived fil
   assert.deepEqual(next.map((f) => f.name), ['notes.md']);
 });
 
-// ── deleting a project source ────────────────────────────────────────────
-
-test('a file may be deleted from any attached folder, and nowhere else', () => {
-  // Deleting removes the file from the user's storage. Attached folders are
-  // fair game — they are the user's own files and they attached them — but a
-  // project must never be a route to a path it was never given.
-  const { ownsFile } = require('./index.cjs');
-  const project = {
-    projectFolder: 'noevia projects/Research',
-    sourceFolders: ['noevia projects/Research', 'Documents/Diary/Raw Sources'],
-  };
-
-  assert.equal(ownsFile(project, 'noevia projects/Research/notes.md'), true);
-  assert.equal(ownsFile(project, 'Documents/Diary/Raw Sources/a.md'), true);
-
-  // Never a folder this project does not have attached.
-  assert.equal(ownsFile(project, 'noevia projects/Other/notes.md'), false);
-  assert.equal(ownsFile(project, 'Documents/Taxes/2026.md'), false);
-
-  // Never the folder itself, a nested path, or traversal.
-  assert.equal(ownsFile(project, 'noevia projects/Research'), false);
-  assert.equal(ownsFile(project, 'noevia projects/Research/sub/deep.md'), false);
-  assert.equal(ownsFile(project, 'noevia projects/Research/..'), false);
-  assert.equal(ownsFile(project, 'noevia projects/Research/'), false);
-
-  // A lookalike prefix must not match.
-  assert.equal(ownsFile(project, 'noevia projects/Research2/notes.md'), false);
-  assert.equal(ownsFile(project, 'Documents/Diary/Raw Sources Extra/a.md'), false);
-
-  assert.equal(ownsFile({}, 'anything.md'), false);
-});
-
 test('a project folder name survives characters a path cannot', () => {
-  const { projectFolderName } = require('./index.cjs');
+  const { projectFolderName } = require('./project-folders.cjs');
   assert.equal(projectFolderName('Research: Q4/2026', 'p-1'), 'Research- Q4-2026');
   assert.equal(projectFolderName('  ..  ', 'p-2'), 'Untitled project');       // nothing usable left
   assert.equal(projectFolderName('trailing dot.', 'p-3'), 'trailing dot');

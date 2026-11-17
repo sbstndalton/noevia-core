@@ -8,7 +8,7 @@
 // It FAILS CLOSED: a missing or tampered module stops startup, and a refusal past the Rust caps,
 // a trap or an unexpected reply throws, so the listing errors. The JS reference parser is a test
 // oracle only (tests/server/oracle/dav-listing.cjs). The XML helpers below are also used by
-// storage-client.cjs (removeEmptyFolder) and the S3 scan.
+// storage-client.cjs (fileVersion) and the S3 scan.
 
 const davParseWasm = require('./dav-parse-wasm.cjs');
 

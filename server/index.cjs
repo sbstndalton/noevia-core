@@ -1,6 +1,5 @@
 const reasoningEffort = require('./reasoning-effort.cjs');
 const diaryExtras = require('./diary-extras.cjs');
-const { projectAppearance } = require('./project-appearance.cjs');
 // Cowork UI proxy server — zero-dependency Node http server.
 //
 // This server IS the app's backend:
@@ -195,6 +194,8 @@ const DEFAULT_PROVIDER_CAPABILITIES = require('./providers.cjs').engineCapabilit
 let projectsChangedElsewhere = () => {};
 const workspaceStore = createWorkspaceStore(DATA_DIR, { id: DEFAULT_PROVIDER_ID, label: DEFAULT_PROVIDER_LABEL, baseUrl: INFERENCE_BASE, apiKey: INFERENCE_KEY, shared: true,
   ...(DEFAULT_PROVIDER_CAPABILITIES ? { capabilities: DEFAULT_PROVIDER_CAPABILITIES } : {}) }, secretStore, { projectStore: PROJECT_STORE,
+  // The front seals a plaintext provider key itself (rust-provider-key-seal; off by default).
+  frontKeySeal: process.env.NOEVIA_RUST_PROVIDER_KEY_SEAL === '1',
   // #1264: each store save is counted against the request that caused it (holdForStoreSaves).
   onStoreSave: (promise) => { const scope = requestScope.getStore(); if (scope && scope.storeSaves) scope.storeSaves.push(promise); },
   // M4: the front saved a project or free-chat write Node's request would have followed with a
@@ -516,19 +517,17 @@ const visionDescriptions = new Map();
 // where only noevia can reach them.
 const PROJECT_ROOT_FOLDER = (process.env.PROJECT_ROOT_FOLDER || 'noevia projects').replace(/^\/+|\/+$/g, '');
 
-const { projectFolderName, createProjectFolder } = require('./project-folders.cjs');
+const { createProjectFolder } = require('./project-folders.cjs');
 
-const projectSweep = require('./project-sweep.cjs').createProjectSweep({ storage: storageClient, log: event => console.log('[projects]', JSON.stringify(event)) });
 // The project store: accessors, chat metas, transcripts and the source pipeline (projects.cjs).
 const projectStore = require('./projects.cjs').createProjectStore({
-  fs, path, reasoningEffort, projectAppearance, rag, storageClient, documentSources, authService, currentWorkspace,
-  PROJECTS, FREE_CHATS, sanitizeToolboxes: (boxes) => sanitizeToolboxes(boxes), defaultToolboxes: () => DEFAULT_TOOLBOXES,
-  PROJECT_ROOT_FOLDER, createProjectFolder, projectSweep, onProjectsChanged: (userId) => projectsChangedElsewhere(userId),
+  fs, path, rag, storageClient, documentSources, authService, currentWorkspace,
+  PROJECTS, FREE_CHATS, PROJECT_ROOT_FOLDER, createProjectFolder, onProjectsChanged: (userId) => projectsChangedElsewhere(userId),
   nativeTextWrite: process.env.NOEVIA_RUST_PROJECT_WRITE === '1' ? (user, projectId, name, text, options) => PROJECT_STORE.textWrite(user, projectId, name, text, options) : null,
 });
 const {
-  saveProjects, getProject, sanitizeChats, loadChats, saveChats, deleteChat, saveFreeChats, deleteFreeChat, createProject,
-  readHistory, ownsFile, ensureProjectFolder, withSourceLock, pruneDocuments, writeProjectTextFile, sweepDeletedProject, indexSource,
+  saveProjects, getProject, sanitizeChats, loadChats, saveChats, saveFreeChats,
+  readHistory, ensureProjectFolder, withSourceLock, pruneDocuments, writeProjectTextFile, indexSource,
 } = projectStore;
 // The front owns durable RAG outbox execution. Core keeps a read-only lifecycle
 // guard for its remaining request-time RAG calls and publishes the toolbox catalogue.
@@ -552,7 +551,9 @@ afterNativeReady(() => {
 // ── MCP toolboxes (master step 15): curated, discovered and bound by the Rust front (mcp_manifest.rs) ─────────
 // The curation data stays here as the source the front's copy is differential-tested against (noevia-rs
 // tests/mcp-discovery-oracle.cjs) and the tests read; nothing in this process binds boxes from it any more.
-const MCP_TOOLBOX_MANIFEST = require('./mcp-toolbox-manifest.cjs').buildToolboxManifest({ diaryMcpWrite:featureConstruction.diaryMcpWrite });
+// noevia#2858: the in-app storage file tools, answered by the Rust front only (off unless both are 1).
+const STORAGE_TOOLS = process.env.NOEVIA_RUST_STORAGE_TOOLS === '1' && process.env.NOEVIA_RUST_MCP_CALLS === '1';
+const MCP_TOOLBOX_MANIFEST = require('./mcp-toolbox-manifest.cjs').buildToolboxManifest({ diaryMcpWrite:featureConstruction.diaryMcpWrite, storageTools: STORAGE_TOOLS });
 
 // MCP server list and curated-box filter: parsed in mcp-servers.cjs.
 const { parseMcpServers, parseEnabledToolboxes, createToolboxOffered } = require('./mcp-servers.cjs');
@@ -1115,11 +1116,6 @@ const chatRoutes = require('./routes/chat.cjs').createChatRoutes({
 
 // A project's configuration and instruction skills, its uploads, documents and folder sync, the Diary context and an
 // account's deletion are the Rust front's (#2191, #2190): there is no project route mount left here.
-// #1429: one hold per account, shared with the front's project source refresh and this process's Diary backup worker.
-// sbstndalton/noevia#2190: the Rust front's folder write and connection test prove a saved login
-// through storage-login-proofs.json, re-read when it changes.
-// #2191 round 8: the hold is UI_DATA_DIR/storage-latch.db, shared with the front's project source sync.
-const storageLatch = require('./storage-latch.cjs').createStorageLatch({ file: require('node:path').join(DATA_DIR, 'storage-latch.db'), proofOf: require('./rust-storage-integrations.cjs').createProofReader(DATA_DIR) });
 // Provider HTTP responses, including residual broker methods, are owned by the front.
 // Statistics, the auto-router roles, the model manager proxy and /api/models/* (routes/models.cjs).
 const modelAssignmentsFacts = require('./rust-model-assignments-facts.cjs').createModelAssignmentsFacts({
@@ -1652,6 +1648,8 @@ if (require.main === module) {
       // the project's storage folder and is re-indexed identically, rather
       // than a second kind of file that only the model can make.
       writeTextFile: writeProjectTextFile,
+      // noevia#2858: list the storage file tools (the Rust front answers them).
+      storageTools: STORAGE_TOOLS,
       // #687: the same storage check the chat loop made for the approval card, for this call's account.
       storageAccount: () => { const userId = requestScope.getStore()?.workspace?.userId; try { const c = userId ? authService.getStorage(userId, true) : null; return c && storageClient.isBrowsable(c) ? require('./project-edit-target.cjs').storageAccount(c) : null; } catch { return null; } },
     });
@@ -1697,4 +1695,4 @@ if (require.main === module) {
   })().catch(() => { console.error('[startup] readiness or initialisation failed'); process.exitCode = 1; });
 }
 
-module.exports = { readyFeatures, handleRequest, chatListHolder, sanitizeChats, MCP_SERVERS, toolboxOffered, ownsFile, projectFolderName, prefill, TOOL_PREFILL_TARGET_MS, isWriteTool, chatWideApproved, resolveTools, allToolboxes, mcpCredentialOriginAllowed, toolTokenBudgetFor, MCP_TOOLBOX_MANIFEST, estimateToolTokens, toolCapFor, sanitizeToolboxes, executeToolCall, TOOLBOXES, classifierVerdict, heuristicWantsSmart, heuristicWantsCode, CLASSIFIER_MAX_TOKENS, recordUsage, recordToolUse, readUsage, usageDayKey, USAGE_RETENTION_DAYS };
+module.exports = { readyFeatures, handleRequest, chatListHolder, sanitizeChats, MCP_SERVERS, toolboxOffered, prefill, TOOL_PREFILL_TARGET_MS, isWriteTool, chatWideApproved, resolveTools, allToolboxes, mcpCredentialOriginAllowed, toolTokenBudgetFor, MCP_TOOLBOX_MANIFEST, estimateToolTokens, toolCapFor, sanitizeToolboxes, executeToolCall, TOOLBOXES, classifierVerdict, heuristicWantsSmart, heuristicWantsCode, CLASSIFIER_MAX_TOKENS, recordUsage, recordToolUse, readUsage, usageDayKey, USAGE_RETENTION_DAYS };

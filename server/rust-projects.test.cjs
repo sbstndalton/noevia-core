@@ -177,7 +177,7 @@ test('the coordinated file: a post-save normalisation, then the front adds image
 test('merge: deletes and creations on either side, and where new projects go', async () => {
   const p = (id) => ({ id, name: id });
   const base = new Map(['a', 'b', 'c'].map((id) => [id, JSON.stringify(p(id))]));
-  // Here: b deleted, n1 created first (createProject unshifts), n2 after c. There: c deleted, r1 created.
+  // Here: b deleted, n1 created first (a create unshifts), n2 after c. There: c deleted, r1 created.
   const local = [p('n1'), p('a'), p('c'), p('n2')];
   const disk = [p('r1'), p('a'), p('b')];
   const { result } = rp.merge(local, base, disk);
@@ -405,21 +405,13 @@ test('the workspace store and free-chats.json: a request sees the front, says so
   assert.deepEqual(readFree(file).map((c) => c.id), ['front2', 'front', 'keep']);
 });
 
-test('moveChat and deleteFreeChat through the coordinated free list keep a meta the front saved meanwhile', async () => {
-  const { createProjectStore } = require('./projects.cjs');
+test('moveChat through the coordinated free list keeps a meta the front saved meanwhile', async () => {
   const store = storeWith(tmp());
   const ws = store.get(USER);
   ws.projects.push({ id: 'p1', name: 'One', modes: ['chat'], chats: [] });
   await ws.saveProjects();
   ws.freeChats = [meta('f1', 2), meta('f2', 1)];
   await ws.saveFreeChats();
-  const proxy = (field) => new Proxy([], {
-    get(_t, prop) { const v = ws[field][prop]; return typeof v === 'function' ? v.bind(ws[field]) : v; },
-    set(_t, prop, v) { ws[field][prop] = v; return true; },
-    ownKeys() { return Reflect.ownKeys(ws[field]); },
-    getOwnPropertyDescriptor(_t, prop) { return Reflect.getOwnPropertyDescriptor(ws[field], prop); },
-  });
-  const projects = createProjectStore({ fs, path, currentWorkspace: () => ws, PROJECTS: proxy('projects'), FREE_CHATS: proxy('freeChats') });
   const file = freeFile(ws.dir);
   // The front saves a new free chat after this request started; the request moves f1 into p1.
   atomicJson(file, [meta('front', 5), ...readFree(file)]);
@@ -428,11 +420,6 @@ test('moveChat and deleteFreeChat through the coordinated free list keep a meta 
   await ws.pendingStoreWrites();
   assert.deepEqual(readFree(file).map((c) => c.id), ['front', 'f2']);
   assert.deepEqual(read(path.join(ws.dir, 'projects.json'))[0].chats.map((c) => c.id), ['f1']);
-  // Again for a delete.
-  atomicJson(file, [meta('front2', 6), ...readFree(file)]);
-  assert.equal(await projects.deleteFreeChat('f2'), true); // #1914: resolves once the save is written
-  await ws.pendingStoreWrites();
-  assert.deepEqual(readFree(file).map((c) => c.id), ['front2', 'front']);
 });
 
 test('setChatFlags reads both lists again first: a meta the front retitled during the turn keeps its title and gets the flags (sbstndalton/noevia#1426)', async () => {

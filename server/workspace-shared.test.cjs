@@ -244,6 +244,38 @@ test('L5: the load and the seal agree on what is plaintext, so a key the seal le
   assert.equal(store.get(USER_B_ID).needsKeySeal(), false);
 });
 
+test('#2814 item 1: a damaged private row is skipped; the other rows stay usable and a plaintext key beside it is sealed', async (t) => {
+  const f = fixture(t);
+  const sealed = f.secrets.encrypt('synthetic-sealed-key');
+  const file = f.files.private(USER_B_ID);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify({ providers: [
+    null,
+    { id: 'plain', label: 'Plain', baseUrl: 'https://p.test/v1', apiKey: 'synthetic-plain-key', shared: false },
+    5, 'row', false,
+    { id: 'kept', label: 'Kept', baseUrl: 'https://k.test/v1', apiKey: sealed, shared: false },
+  ] }, null, 2));
+  const ws = f.store.get(USER_B_ID);
+  assert.deepEqual(ws.privateProviders.map((p) => p.id), ['plain', 'kept'], 'every object row is listed, none is dropped');
+  assert.equal(ws.providers.find((p) => p.id === 'plain').apiKey, 'synthetic-plain-key');
+  assert.equal(ws.providers.find((p) => p.id === 'kept').apiKey, 'synthetic-sealed-key');
+  assert.equal(ws.needsKeySeal(), true, 'the plaintext key beside the damaged rows is noticed');
+  await ws.sealLegacyProviders();
+  const rows = JSON.parse(fs.readFileSync(file, 'utf8')).providers;
+  assert.deepEqual(rows.slice(0, 1).concat(rows.slice(2, 5)), [null, 5, 'row', false], 'the damaged rows are left as they were');
+  assert.match(rows[1].apiKey, /^enc:v1:/);
+  assert.equal(f.secrets.decrypt(rows[1].apiKey), 'synthetic-plain-key');
+  assert.equal(rows[5].apiKey, sealed);
+  assert.equal(f.store.get(USER_B_ID).needsKeySeal(), false);
+  // `providers` that is not a list is still no private rows.
+  for (const damaged of ['{"providers":{"0":{"id":"x"}}}', '{"providers":"text"}', '{"providers":7}']) {
+    fs.writeFileSync(`${file}.tmp`, damaged);
+    fs.renameSync(`${file}.tmp`, file);
+    assert.deepEqual(f.store.get(USER_B_ID).privateProviders, [], damaged);
+    assert.equal(f.store.get(USER_B_ID).needsKeySeal(), false, damaged);
+  }
+});
+
 test('L5: a seal whose compare-and-swap never lands is quiet for half a minute, like one that failed', async (t) => {
   const f = fixture(t);
   f.write(f.files.private(USER_B_ID), [{ id: 'plain', label: 'Plain', baseUrl: 'https://p.test/v1', apiKey: 'synthetic-plain-key', shared: false }]);

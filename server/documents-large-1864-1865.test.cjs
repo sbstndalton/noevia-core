@@ -365,8 +365,8 @@ test('#1864: the source record and its problem line say where reading stopped', 
     assert.deepEqual(file.document.stoppedAt, { page: 30, limit: 'pages' });
     assert.equal(file.document.bytes, big.length);
     assert.match(documentSources.problem(file), /partial; 60 pages; .*stopped at page 30 \(page limit\)/);
-    assert.deepEqual(documentSources.problemNotes(file).notes, [{ id: 'stoppedAtPage', params: { page: 30, limit: 'pages' } }]);
-    assert.doesNotMatch(documentSources.problemNotes(file).reasonBase, /stopped at page/);
+    assert.deepEqual(documentSources.notes(file), [{ id: 'stoppedAtPage', params: { page: 30, limit: 'pages' } }]);
+    assert.doesNotMatch(documentSources.problem(file, { notes: false }), /stopped at page/);
   } finally { documents.extractDocumentText = realExtract; }
 });
 

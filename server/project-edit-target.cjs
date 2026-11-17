@@ -35,7 +35,8 @@ function uploadPathFor(project, base) {
   return project.projectFolder ? `${project.projectFolder}/${classify(base)}/${base}` : base;
 }
 
-/** An upload into the project's own storage folder, detected the way ownsFile does. */
+/** An upload into the project's own storage folder, detected the way a file delete's ownership check does
+ *  (once projects.cjs ownsFile; the front's since #2191 round 3). */
 const isProjectUpload = (project, file) => !!(project.projectFolder && file.attachment && file.source === project.projectFolder);
 
 /**

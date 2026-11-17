@@ -100,15 +100,6 @@ test('#902: fileVersion still reads a normal 207', async (t) => {
   assert.deepEqual(await fileVersion(conn, 'Docs/a.md'), { exists: true, etag: '"e1"' });
 });
 
-test('#902: removeEmptyFolder stops reading an endless 207 after ~4 MB and never deletes', async (t) => {
-  const { removeEmptyFolder } = require('./storage-client.cjs');
-  const { stream, meter } = hugeBody(64 * MB, '<d:multistatus xmlns:d="DAV:"><d:response><d:href>/dav/Docs/empty/</d:href><d:resourcetype><d:collection/></d:resourcetype><d:getetag>"dir"</d:getetag></d:response><!--');
-  const seen = withFakeFetch(t, async () => new Response(stream, { status: 207 }));
-  assert.deepEqual(await removeEmptyFolder(conn, 'Docs/empty'), { removed: false, reason: 'too-large' });
-  assert.ok(meter.pulled <= LIST_CAP + 2 * CHUNK, `pulled ${meter.pulled} bytes`);
-  assert.deepEqual(seen.map((s) => s.method), ['PROPFIND'], 'no DELETE after a cut-off listing');
-});
-
 // ── #902: the Nextcloud login flow replies moved with the sign-in to the Rust front (sbstndalton/noevia#2190:
 // noevia-rs tests/storage_integrations.rs, the 64 KiB cap on the start and poll replies).
 

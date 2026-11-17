@@ -8,7 +8,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const http = require('node:http');
-const { deleteFile, listFiles, fileVersion, removeEmptyFolder, elementTexts } = require('./storage-client.cjs');
+const { deleteFile, listFiles, fileVersion, elementTexts } = require('./storage-client.cjs');
 
 function startDav(t, { propfindStatus = null, afterPropfind = null } = {}) {
   const files = new Map([['Docs/notes.md', '"e1"'], ['Docs/other.md', '"e2"'], ['Docs/no-etag.md', '']]);
@@ -167,7 +167,6 @@ test('#787: unclosed href tags inside one huge response block also parse in boun
   const conn = await startRaw(t, body);
   for (const [label, run] of [
     ['listFiles', () => listFiles(conn, 'Docs')],
-    ['removeEmptyFolder', () => removeEmptyFolder(conn, 'Docs/empty')],
     ['fileVersion', () => fileVersion(conn, 'Docs/notes.md')],
   ]) {
     const started = process.hrtime.bigint();

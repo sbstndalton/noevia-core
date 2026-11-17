@@ -76,11 +76,11 @@ function storeWith(nativeTextWrite) {
   const workspace = { userId: 'qa-user', projects: [project], freeChats: [], revoked: false, assertActive() {}, pending: null,
     pendingStoreWrites() { return this.pending; }, refreshChatLists() { refreshed.push(this.pending === null ? 'settled' : 'early'); if (this.onRefresh) this.onRefresh(); if (this.failRefresh) throw new Error('refresh failed'); } };
   const store = createProjectStore({
-    fs, path, reasoningEffort: { validEffort: () => true }, projectAppearance: () => ({}), rag: guard('rag'),
+    fs, path, rag: guard('rag'),
     storageClient: guard('storageClient'), documentSources: { prune(_w, live) { prunes.push((live.files || []).map((f) => f.name)); } }, authService: guard('authService'),
     currentWorkspace: () => workspace, PROJECTS: workspace.projects, FREE_CHATS: workspace.freeChats,
-    sanitizeToolboxes: (b) => b, defaultToolboxes: () => ['core'], PROJECT_ROOT_FOLDER: 'root',
-    createProjectFolder: async () => null, projectSweep: { afterDelete: async () => {} },
+    PROJECT_ROOT_FOLDER: 'root',
+    createProjectFolder: async () => null,
     ...(nativeTextWrite === undefined ? {} : { nativeTextWrite }),
   });
   return { store, project, touched, refreshed, workspace, prunes };
@@ -147,25 +147,27 @@ test('a write whose outcome is unknown says so (and still takes the list in); a 
   assert.equal(refreshed.length, 2);
 });
 
-test('the cleanup after a native write prunes by the front\'s list, and is skipped once after an unconfirmed write', async () => {
+test('a native write runs no core cleanup (the front cleans up under its own lock, noevia#2798); after an unconfirmed one core\'s next cleanup is skipped once', async () => {
   let unknown = false;
-  const { store, project, prunes, workspace } = storeWith(async (_u, _p, name) => {
+  const { store, project, prunes } = storeWith(async (_u, _p, name) => {
     if (unknown) throw Object.assign(new Error('x'), { code: 'TEXT_WRITE_UNKNOWN' });
     return { name };
   });
-  workspace.onRefresh = () => { workspace.projects[0] = { ...project, files: [{ name: 'Text/qa-new.md', attachment: { id: 'a'.repeat(64) } }] }; };
   await store.writeProjectTextFile(project, 'qa-new.md', 't');
   await new Promise((r) => setImmediate(r));
-  assert.deepEqual(prunes, [['Text/qa-new.md']]);
+  assert.deepEqual(prunes, [], 'no core cleanup after a native write');
   unknown = true;
   await assert.rejects(store.writeProjectTextFile(project, 'qa-two.md', 't', { expectName: 'qa-two.md', adoptTo: 'Root/Text/qa-two.md' }),
     /did not confirm saving "Root\/Text\/qa-two\.md"/);
   await new Promise((r) => setImmediate(r));
-  assert.equal(prunes.length, 1, 'no cleanup after an unconfirmed write');
-  unknown = false;
-  await store.writeProjectTextFile(project, 'qa-three.md', 't');
+  assert.deepEqual(prunes, []);
+  // Core's own next source operation: its cleanup is skipped once (the front's write may still be storing).
+  await store.withSourceLock(project, async () => {});
   await new Promise((r) => setImmediate(r));
-  assert.equal(prunes.length, 2, 'the next one cleans up');
+  assert.equal(prunes.length, 0, 'no cleanup right after an unconfirmed write');
+  await store.withSourceLock(project, async () => {});
+  await new Promise((r) => setImmediate(r));
+  assert.equal(prunes.length, 1, 'the next one cleans up');
 });
 
 test('without nativeTextWrite (null or absent) writeProjectTextFile takes its own path', async () => {

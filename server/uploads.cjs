@@ -174,12 +174,19 @@ function referencedAssets(workspace, project, candidates) {
 function refreshShared(workspace) {
   if (workspace && workspace.projectsFile && Array.isArray(workspace.projects)) workspace.projectsFile.refresh(workspace.projects);
 }
-function prune(workspace, project) {
+// noevia#2798: `present` ({ uploads: Set, assets: Set, victims: [] }, when given) is what the caller
+// listed before its marker check (project-operations.cjs): only those names may go, and they are handed
+// back in `victims` for the caller to remove (removeUnlessBusy) instead of removed here.
+function prune(workspace, project, present) {
   refreshShared(workspace);
   const dir = directory(workspace, project.id);
   if (fs.existsSync(dir)) {
     const keep = new Set((project.files || []).map(f => f.attachment?.id).filter(Boolean));
-    for (const name of fs.readdirSync(dir)) if (!keep.has(name)) fs.rmSync(path.join(dir, name), { force: true });
+    for (const name of fs.readdirSync(dir)) {
+      if (keep.has(name)) continue;
+      if (!present) fs.rmSync(path.join(dir, name), { force: true });
+      else if (present.uploads.has(name)) present.victims.push(path.join(dir, name));
+    }
   }
   const live = new Set((project.files || []).map(f => f.name));
   retire(project, (project.assets || []).filter(a => a.sourceName && !live.has(a.sourceName)));
@@ -187,11 +194,15 @@ function prune(workspace, project) {
   if (workspace.assetDir) {
     const assetDir = workspace.assetDir(project.id);
     const current = new Set(project.assets.map(a => a.id));
-    const names = fs.existsSync(assetDir) ? fs.readdirSync(assetDir).filter(n => !current.has(n)) : [];
+    const names = fs.existsSync(assetDir) ? fs.readdirSync(assetDir).filter(n => !current.has(n) && (!present || present.assets.has(n))) : [];
     const referenced = referencedAssets(workspace, project, names);
     project.retiredAssets = (project.retiredAssets || []).filter(a => referenced.has(a.id));
     if (!project.retiredAssets.length) delete project.retiredAssets;
-    for (const name of names) if (!referenced.has(name)) fs.rmSync(path.join(assetDir, name), { force: true });
+    for (const name of names) {
+      if (referenced.has(name)) continue;
+      if (present) present.victims.push(path.join(assetDir, name));
+      else fs.rmSync(path.join(assetDir, name), { force: true });
+    }
   } else delete project.retiredAssets;
 }
 module.exports = { CAP, GROUPS, directory, classify, validate, destinationFor, ingest, discardCreated, original, prune };

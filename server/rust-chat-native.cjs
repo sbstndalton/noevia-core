@@ -36,12 +36,18 @@
 // supervise op below; the frame says `supervise: true`); `tool-gate` (R15) the tool gate's decision (the frame names the
 // tool in `gate`, with `prefetch` arguments for a prefetch; its log through the gate-record op); `reasoner` (#740, R15)
 // the framing reasoner's packet for the gate's prefetched read on a framed chat (the condense op below; the frame
-// says `reasoner: {kind}`; the opt-in trace through the reasoner-trace op).
+// says `reasoner: {kind}`; the opt-in trace through the reasoner-trace op); `deleted` (R16) a chat deleted while its
+// turn was prepared (the front's turn end removes the tombstoned chat's state again, as handleChatTurn's finally does);
+// `diary` (R16) a Diary turn, the Diary extras project's or a 'diary…' space's (its Diary tools through the execute
+// bridge; the frame says what differs: no record and no supervision for a Diary space, no title, a declined write does
+// not end the reply); `diary-journal` (R16) a Diary extras preparation's recovery journal (diary-jobs.cjs), fed every
+// event the executor sends and finished through the diary-journal op (the frame's `turn.diaryJournal` handle).
 // Without it a turn whose project has instruction skills stays here ('skills'), a coworker turn offering the page
 // save too ('page-save'), every turn while the provenance policy is on ('provenance'), a turn whose tools were
 // narrowed by routing ('narrowed-tools'), one with retrieved images ('retrieved-images'), every turn while step
-// supervision is on ('step-supervision'), one whose tool gate decided ('tool-gate'), and a framed chat's prefetch the
-// framing reasoner would condense ('framing-reasoner'). The header is removed either way.
+// supervision is on ('step-supervision'), one whose tool gate decided ('tool-gate'), a framed chat's prefetch the
+// framing reasoner would condense ('framing-reasoner'), a chat deleted meanwhile ('deleted'), a Diary turn ('diary')
+// and a recoverable Diary extras preparation ('diary-recovery'). The header is removed either way.
 //
 //   POST /internal/chat/tools/execute  {user, projectId, name, args, allowed, routes, chatKey, exchangeKey, editTarget?, grant?}
 //        -> 200 {text, failed} | {text, failed, notRun: true} | {redeem: 'refused' | 'unavailable' | 'aborted'}
@@ -119,6 +125,11 @@
 //        process's process.versions and its resolved zone (Intl.DateTimeFormat().resolvedOptions().timeZone, ''
 //        when none) (track R5): the front answers get_current_time itself (NOEVIA_RUST_CURRENT_TIME) only while
 //        this Node's ICU and tz data are the ones its recording was made with, in the zone this process uses.
+//   POST /internal/chat/native/diary-journal     {user, handle, events, finish} -> 204 | 400 | 404 (track R16)
+//        a handed-off Diary extras preparation's recovery journal (rust-chat-journal.cjs): `events` (each with a
+//        text `type`) fed in order as chat.cjs `send` feeds it, then finished once with `finish`. 404: no journal is
+//        held under the handle for this user. A call that fails is not retried: the front stops feeding, and the idle
+//        finish marks the record `uncertain`.
 //        the facts the turn reads of the local model manager, the engine's template and the chat lists, through
 //        the same functions chat.cjs calls, while those still live here. health and load answer 409 {enabled:false}
 //        when the local model manager is off; the executor never calls them then (the prepared frame's
@@ -191,7 +202,9 @@ const SCOPE_CAP = 200;
 const USAGE_PATH = '/internal/chat/usage';
 const PREFILL_PATH = '/internal/chat/prefill';
 const NATIVE_PREFIX = '/internal/chat/native/';
-const NATIVE_OPS = new Set(['health', 'load', 'tools-allowed', 'tools-unsupported', 'busy', 'title-auto-named', 'title-save', 'tool-used', 'supervise', 'gate-record', 'condense', 'reasoner-trace', 'runtime']);
+const NATIVE_OPS = new Set(['health', 'load', 'tools-allowed', 'tools-unsupported', 'busy', 'title-auto-named', 'title-save', 'tool-used', 'supervise', 'gate-record', 'condense', 'reasoner-trace', 'runtime', 'diary-journal']);
+// The most events one diary-journal call carries (the front sends what accumulated while its last call ran).
+const JOURNAL_EVENTS_CAP = 10000;
 const SKILLS_PREFIX = '/internal/chat/skills/';
 const SKILL_OPS = new Set(['revoked', 'read', 'scrub']);
 const SHA256 = /^[a-f0-9]{64}$/;
@@ -302,6 +315,41 @@ function machineFact(target, provider, manual) {
   };
 }
 
+/** The capability a front names when it runs the sign-in provider's row itself (noevia-rs chat_provider.rs). */
+const SIGNIN_CAP = 'signin-transport-v1';
+/** This server's switch for handing the sign-in provider's row off: `1` hands it off; unset or anything else does not. */
+const SIGNIN_SWITCH = 'NOEVIA_RUST_SIGNIN_TRANSPORT';
+
+/**
+ * Council p10-1: whether this turn is the sign-in provider's row for a front naming both `providers` and
+ * SIGNIN_CAP, with SIGNIN_SWITCH on here (off everywhere). The front then calls the row over its own sign-in
+ * broker (noevia-rs signin_drive.rs) and checks the cut again (the owner, the address, the model, the account before
+ * every request). The sign-in row is an external row (provider-egress.cjs), so this lifts that hold for its kind
+ * only; never an Inference machine or a route target. The facts are chat.cjs's: `signin` (the front named
+ * SIGNIN_CAP) and `signinSwitch` (SIGNIN_SWITCH read for this turn), both `true` only. signinRow holds it until
+ * SIGNIN_EGRESS_AT_BRIDGE.
+ */
+function signinRowFacts(t) {
+  return !!t && t.providers === true && t.signin === true && t.signinSwitch === true && t.chatgpt === true
+    && t.providerId !== t.defaultProviderId && !t.machine && !t.routeTarget;
+}
+
+/**
+ * Whether the execute bridge (createToolBridge) applies provider-egress.cjs's per-call rules to a handed-off external
+ * row, as chat.cjs's egressToolRefusal does for a turn run here (Diary folder reads stay with this process). It does
+ * not yet, so the sign-in row is never handed off, whatever the front names or SIGNIN_SWITCH says: core's own lock,
+ * not the front's. Set it only in the change that makes the bridge run those rules.
+ */
+const SIGNIN_EGRESS_AT_BRIDGE = false;
+
+/** signinRowFacts, held while SIGNIN_EGRESS_AT_BRIDGE is false. */
+function signinRow(t) {
+  return SIGNIN_EGRESS_AT_BRIDGE && signinRowFacts(t);
+}
+
+/** Whether the turn's row is the front's (a plain provider row or the sign-in row): the frame then carries its facts. */
+const frontRow = (t) => plainProviderRow(t) || signinRow(t);
+
 const REFUSALS = [
   // A chat id that is not text (a hand-made request): chat.cjs's permission checks throw on it, which the
   // native gate does not reproduce, so the turn stays here.
@@ -310,9 +358,10 @@ const REFUSALS = [
   (t) => (t.diary ? 'diary' : null),
   // A plain provider row (plainProviderRow) is the executor's for a front naming `providers`: it calls the row
   // itself, with the row's key unsealed there, so neither the row nor its key keeps the turn here.
+  // Council p10-1: so is the sign-in row (signinRow) for a front naming SIGNIN_CAP too, with SIGNIN_SWITCH on.
   // Council p18-3: so is a machine row's (machineRow) for a front naming `machines`.
-  (t) => ((t.providerId !== t.defaultProviderId || t.machine || t.external || t.chatgpt || t.routeTarget) && !plainProviderRow(t) && !machineRow(t) ? 'provider' : null),
-  (t) => (t.authorized && !plainProviderRow(t) ? 'provider-key' : null),
+  (t) => ((t.providerId !== t.defaultProviderId || t.machine || t.external || t.chatgpt || t.routeTarget) && !frontRow(t) && !machineRow(t) ? 'provider' : null),
+  (t) => (t.authorized && !frontRow(t) ? 'provider-key' : null),
   // #1726's retrieved images (multimodal RAG: their notes, captions and parts) are not the executor's yet. A project's
   // attached images are: they ride on the last user message as image parts (chat.cjs's vision step), which the
   // executor carries, measures (context-fit counts each image_url) and sends as they are.
@@ -332,6 +381,8 @@ const REFUSALS = [
   // names them (`editTools`).
   (t) => (t.pageSave ? 'page-save' : null),
   (t) => (t.streamGuard ? 'stream-guard' : null),
+  // A Diary extras preparation's journal (diary-jobs.cjs): its events and its finish are this process's (track R16).
+  (t) => (t.diaryRecovery ? 'diary-recovery' : null),
 ];
 
 /**
@@ -438,6 +489,10 @@ function preparedTurn(t) {
       // The Compact action: the context fit is forced, then the turn ends with `done` (no round, no title).
       compactOnly: t.compactOnly === true,
       sources: t.sources || { reply: [], injected: [] },
+      // Track R16: the held recovery journal of a Diary extras preparation (rust-chat-journal.cjs), which the
+      // executor feeds every event it sends through the diary-journal op and finishes at the turn's end. Only
+      // present then, and only for a front naming `diary-journal`.
+      ...(typeof t.diaryJournal === 'string' && t.diaryJournal ? { diaryJournal: t.diaryJournal } : {}),
     },
     // A project turn's instruction skills (#272/#546), null without a project: `loaded` the skills the prompt carries
     // (pinned or picked automatically), `enabled` the snapshot's enabled skills a tool call may still load, in list
@@ -641,6 +696,16 @@ function createToolBridge({ secret, json, readJson, asUser, getProject, executeT
       const signal = callerGone(req, res);
       const r = await require('./step-supervision.cjs').superviseNextStep(stepSupervision, { round, messages: outputs, signal, goal, wrote: body.wrote });
       return json(res, 200, { action: r.pause ? 'escalate' : r.decision?.action === 'verify' ? 'verify' : 'continue' });
+    }
+    if (op === 'diary-journal') {
+      // Track R16 (rust-chat-journal.cjs): a handed-off Diary extras preparation's recovery journal, fed the native
+      // turn's events in the order it sent them (chat.cjs `send`), then finished once with `finish`. 404 when no
+      // journal is held under the handle for this user (finished, idle too long, or never held).
+      const events = Array.isArray(body?.events) && body.events.length <= JOURNAL_EVENTS_CAP
+        && body.events.every((e) => plain(e) && text(e.type, 64)) ? body.events : null;
+      if (typeof body?.handle !== 'string' || !events || typeof body?.finish !== 'boolean') return json(res, 400, { error: 'handle, events and finish are required.' });
+      if (!require('./rust-chat-journal.cjs').journals.feed(body.handle, who, events, body.finish)) return json(res, 404, { error: 'no such journal' });
+      return noContent(res);
     }
     if (op === 'busy') {
       let busy = false;
@@ -917,4 +982,4 @@ function createToolBridge({ secret, json, readJson, asUser, getProject, executeT
   };
 }
 
-module.exports = { HANDOFF_HEADER, CAPS_HEADER, PREPARED_VERSION, EXECUTE_PATH, TARGET_PATH, ABORT_PATH, EDIT_TARGET_PATH, GRANT_PATH, REVOKE_PATH, GRANT_HANDLE_TTL_MS, USAGE_PATH, PREFILL_PATH, NATIVE_PREFIX, SKILLS_PREFIX, CHAT_BODY_CAP, PREPARED_CAP, createHandoff, refusal, refusals, plainProviderRow, machineRow, machineFact, reservedText, frameTooLarge, injectedSources, preparedTurn, createAsUser, createToolBridge };
+module.exports = { HANDOFF_HEADER, CAPS_HEADER, PREPARED_VERSION, EXECUTE_PATH, TARGET_PATH, ABORT_PATH, EDIT_TARGET_PATH, GRANT_PATH, REVOKE_PATH, GRANT_HANDLE_TTL_MS, USAGE_PATH, PREFILL_PATH, NATIVE_PREFIX, SKILLS_PREFIX, CHAT_BODY_CAP, PREPARED_CAP, createHandoff, refusal, refusals, plainProviderRow, machineRow, machineFact, signinRowFacts, signinRow, frontRow, SIGNIN_CAP, SIGNIN_SWITCH, SIGNIN_EGRESS_AT_BRIDGE, reservedText, frameTooLarge, injectedSources, preparedTurn, createAsUser, createToolBridge };

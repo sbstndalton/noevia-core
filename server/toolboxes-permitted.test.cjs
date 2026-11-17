@@ -46,9 +46,9 @@ test('#1006: Tools Automatic uses the default set; Manual (or no mode) the proje
 test('#1006 review: an Automatic project keeps the Project documents box its first upload added', { skip: skipWasm }, () => {
   ran++;
   const { projectToolboxIds } = require('./toolboxes-permitted.cjs');
-  const { applyProjectDocsDefault, BOX } = require('./project-docs-default.cjs');
-  const project = { id: 'proj-syn', toolsMode: 'auto', files: [{ name: 'synthetic.txt', content: 'x' }] };
-  assert.equal(applyProjectDocsDefault(project, { offered: () => true, defaults: ['core'], hadUploads: false }), true);
+  const { BOX } = require('./project-docs-default.cjs');
+  // As the Rust front's first upload leaves it (server-projects source_reply: the box added once, marked).
+  const project = { id: 'proj-syn', toolsMode: 'auto', toolboxes: ['core', BOX], docsToolboxDefaulted: true, files: [{ name: 'synthetic.txt', content: 'x' }] };
   assert.deepEqual(projectToolboxIds(project, ['core']), ['core', BOX]);
   assert.deepEqual(projectToolboxIds({ toolsMode: 'auto', toolboxes: ['core', BOX] }, ['core']), ['core'], 'only when the upload default added it');
   assert.deepEqual(projectToolboxIds({ toolsMode: 'auto', toolboxes: ['web'], docsToolboxDefaulted: true }, ['core']), ['core']);

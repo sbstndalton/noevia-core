@@ -40,7 +40,7 @@ test('an unreadable file is not indexed and its earlier index entries are remove
   const rag = { indexProjectFile: async (...a) => { calls.push(['index', a[1]]); return { ok: true }; }, deleteProjectFile: (...a) => calls.push(['delete', a[1]]) };
   const w = { ...workspace(), projects: [], saveProjects() {} };
   const store = createProjectStore({ fs, path, currentWorkspace: () => w, rag, PROJECTS: [], FREE_CHATS: [], storageClient: {}, authService: {}, documentSources: {},
-    reasoningEffort: {}, projectAppearance: () => ({}), sanitizeToolboxes: () => [], defaultToolboxes: () => [], PROJECT_ROOT_FOLDER: 'p', createProjectFolder: async () => null, projectSweep: {} });
+    PROJECT_ROOT_FOLDER: 'p', createProjectFolder: async () => null });
   store.indexSource({ id: 'p', files: [file] }, file);
   store.indexSource({ id: 'p', files: [] }, { name: 'ok.txt', content: 'readable text' });
   assert.deepEqual(calls, [['delete', 'broken.txt'], ['index', 'ok.txt']]);

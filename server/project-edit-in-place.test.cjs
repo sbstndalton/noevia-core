@@ -57,19 +57,14 @@ function world(t) {
   };
   const store = createProjectStore({
     fs, path,
-    reasoningEffort: { validEffort: () => true },
-    projectAppearance: () => ({ icon: 'folder' }),
     rag: { indexProjectFile: async (...args) => { indexed.push(args); return { ok: true, stored: 1, embedded: 1 }; }, deleteProjectFile: (...args) => unindexed.push(args) },
     storageClient,
     documentSources: { prune() {}, directory: () => path.join(dir, 'docs') },
     authService: { getStorage: () => (storage.connected ? { kind: 'webdav', url: 'http://storage.invalid/' } : { kind: 'local' }) },
     currentWorkspace: () => workspace,
     PROJECTS: workspace.projects, FREE_CHATS: workspace.freeChats,
-    sanitizeToolboxes: (boxes) => (Array.isArray(boxes) ? boxes : null),
-    defaultToolboxes: () => ['core'],
     PROJECT_ROOT_FOLDER: ROOT,
     createProjectFolder: async (_s, _c, root, project) => `${root}/${project.name}`,
-    projectSweep: { afterDelete: async () => {} },
   });
   const tools = createInternalTools({
     getProject: store.getProject, diary: async () => ({}),
@@ -104,8 +99,15 @@ function world(t) {
   });
   const asUser = (fn) => scope.run({ workspace, authn: { user: { id: 'user-a' } } }, fn);
 
+  // A new project as the Rust front's create stores it (crates/server-projects lifecycle.rs; Node no
+  // longer creates projects): no files, no folder yet (the first upload makes it), core tools, Automatic.
+  const projectsView = workspace.projects;
   async function project(name, uploads = {}) {
-    const p = await store.createProject({ name });
+    const p = { id: `proj-${crypto.randomUUID()}`, name, icon: 'folder', goal: '', instructions: '', pinned: false, archived: false,
+      sourceFolders: [], memories: [], files: [], routing: 'auto', modes: ['chat'], toolboxes: ['core'], toolsMode: 'auto',
+      chats: [], createdAt: Date.now(), updatedAt: Date.now() };
+    projectsView.unshift(p);
+    store.saveProjects(projectsView);
     for (const [base, text] of Object.entries(uploads)) await store.writeProjectTextFile(p, base, text);
     return p;
   }

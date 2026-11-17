@@ -280,6 +280,16 @@ function connectionKind(conn) {
   return conn && typeof conn.kind === 'string' ? conn.kind : 'local';
 }
 
+/** A space address (`…/dav/spaces/<id>`), sbstndalton/noevia#2751: the WebDAV layer that serves it
+ *  honours If-Match on PUT but ignores If-None-Match: * on PUT and If-Match on DELETE, so there a
+ *  create-only write and a discard read the resource's state first and refuse as the condition would
+ *  have (a check, then the request: not atomic, the window is one round trip). Every other address
+ *  sends the single conditional request. noevia-rs server-storage-reads `writes::checks_first`. */
+function checksFirst(conn) {
+  if (!['webdav', 'nextcloud'].includes(connectionKind(conn))) return false;
+  try { return new URL(String(conn.baseUrl || '')).pathname.includes('/dav/spaces/'); } catch { return false; }
+}
+
 function isBrowsable(conn) {
   return ['webdav', 'nextcloud', 's3'].includes(connectionKind(conn));
 }
@@ -452,6 +462,11 @@ async function writeFile(conn, rawPath, bytes, { ifMatch, ifNoneMatch } = {}) {
   }
   if (ifNoneMatch !== undefined && ifNoneMatch !== '*') throw Object.assign(new Error('invalid If-None-Match value'), { status: 400 });
   if (ifMatch !== undefined && ifNoneMatch !== undefined) throw Object.assign(new Error('If-Match and If-None-Match cannot be combined'), { status: 400 });
+  if (ifNoneMatch === '*' && checksFirst(conn)) {
+    let exists;
+    try { exists = (await fileVersion(conn, path)).exists; } catch (err) { if (err && err.code === 'folder') exists = true; else throw err; }
+    if (exists) throw Object.assign(new Error(`"${path}" already exists in storage, so it was not overwritten (412)`), { status: 409, code: 'changed' });
+  }
   const conditional = !!ifMatch || ifNoneMatch === '*';
   let response;
   try {
@@ -483,7 +498,8 @@ async function writeFile(conn, rawPath, bytes, { ifMatch, ifNoneMatch } = {}) {
 /** Best-effort removal of a file this process has just created with a create-only write (#1664),
  *  when a later step of the same upload failed and the file is therefore unrecorded. The DELETE
  *  always carries If-Match with the ETag the PUT returned, so a file that someone else wrote, or one
- *  that was edited since, is refused (412) and kept. Without an ETag nothing is deleted: an
+ *  that was edited since, is refused (412) and kept; on a space address, whose server ignores that
+ *  If-Match (#2751), the version is read first and anything else is kept. Without an ETag nothing is deleted: an
  *  unconditional DELETE could remove another writer's file. S3 is skipped: noevia cannot write to
  *  S3 (writeFile refuses it), so there is never a created object to remove, and there is no signed
  *  conditional DELETE here. Never throws; returns { deleted, reason? }. Not retried: a lost
@@ -494,6 +510,11 @@ async function discardWritten(conn, rawPath, etag) {
     if (!path) return { deleted: false, reason: 'invalid-path' };
     if (connectionKind(conn) === 's3') return { deleted: false, reason: 's3' };
     if (typeof etag !== 'string' || !etag || /[\r\n]/.test(etag)) return { deleted: false, reason: 'no-etag' };
+    if (checksFirst(conn)) {
+      const now = await fileVersion(conn, path);
+      if (!now.exists) return { deleted: false, reason: 'missing' };
+      if (quoteEtag(now.etag) !== quoteEtag(etag)) return { deleted: false, reason: 'changed' };
+    }
     const response = await fetch(davUrl(conn, path), {
       method: 'DELETE',
       headers: davHeaders(conn, { 'If-Match': quoteEtag(etag) }),
@@ -545,56 +566,6 @@ async function deleteFile(conn, rawPath) {
   return { path, missing: false };
 }
 
-/** Remove one WebDAV collection only if it is empty right now. PROPFIND Depth 1 must list no
- *  children; DELETE then carries If-Match with the collection's ETag, so a child added in
- *  between changes the ETag and the server refuses (412) instead of deleting it. A server that
- *  reports no ETag gets no DELETE: without the precondition the check would be a race. */
-async function removeEmptyFolder(conn, rawPath) {
-  const path = safeRelativePath(rawPath);
-  if (!path) throw Object.assign(new Error('invalid folder path'), { status: 400 });
-  if (!['webdav', 'nextcloud'].includes(connectionKind(conn))) return { removed: false, reason: 'unsupported' };
-  const target = davUrl(conn, path, true);
-  const response = await withRetry(() => fetch(target, {
-    method: 'PROPFIND',
-    headers: davHeaders(conn, { Depth: '1', 'Content-Type': 'application/xml' }),
-    body: '<?xml version="1.0"?><d:propfind xmlns:d="DAV:"><d:prop><d:resourcetype/><d:getetag/></d:prop></d:propfind>',
-    signal: AbortSignal.timeout(15000),
-    redirect: 'error',
-  }));
-  if (response.status === 404) return { removed: false, reason: 'missing' };
-  if (response.status !== 207) return { removed: false, reason: 'error' };
-  // Capped like the listings (#902): an endless 207 must not be buffered. A cut-off listing
-  // could hide children, so it never leads to a DELETE.
-  const { text: body, capped } = await readCappedText(response, LIST_BODY_CAP);
-  if (capped) return { removed: false, reason: 'too-large' };
-  const requestDir = decodeURIComponent(new URL(target).pathname).replace(/\/+$/, '');
-  let etag = '', isCollection = false, children = 0;
-  for (const block of elementTexts(body, 'response')) {
-    const hrefText = firstElementText(block, 'href');
-    if (hrefText === undefined) continue;
-    let href;
-    try { href = decodeURIComponent(new URL(decodeXmlEntities(hrefText).trim(), target).pathname).replace(/\/+$/, ''); } catch { children++; continue; }
-    if (href === requestDir) {
-      isCollection = /<(?:[a-zA-Z0-9]+:)?collection\s*\/?>/.test(block);
-      etag = (firstElementText(block, 'getetag') || '').trim()
-        .replace(/&quot;/g, '"').replace(/&amp;/g, '&');
-    } else children++;
-  }
-  if (!isCollection) return { removed: false, reason: 'not-directory' };
-  if (children) return { removed: false, reason: 'not-empty' };
-  if (!etag || /[\r\n]/.test(etag)) return { removed: false, reason: 'no-etag' };
-  const del = await fetch(target, {
-    method: 'DELETE',
-    headers: davHeaders(conn, { 'If-Match': quoteEtag(etag) }),
-    signal: AbortSignal.timeout(15000),
-    redirect: 'error',
-  });
-  if (del.status === 404) return { removed: false, reason: 'missing' };
-  if (del.status === 412) return { removed: false, reason: 'changed' };
-  if (!del.ok) return { removed: false, reason: 'error' };
-  return { removed: true };
-}
-
 const quoteEtag = (etag) => (etag.startsWith('"') || etag.startsWith('W/') ? etag : `"${etag}"`);
 
 /** The current state of one WebDAV file, for a write that must not overwrite a change made in
@@ -625,9 +596,9 @@ async function fileVersion(conn, rawPath) {
   // Attributes on the element (`<d:collection xmlns:d="DAV:"/>`) still mean a folder. Bounded,
   // so a hostile body of unterminated `<collection ` tags stays linear to scan.
   if (/<(?:[a-zA-Z0-9]+:)?collection(?:\s[^>]{0,64})?\/?>/.test(block)) throw Object.assign(new Error(`"${path}" is a folder in storage`), { status: 409, code: 'folder' });
-  const etag = (firstElementText(block, 'getetag') || '').trim()
-    .replace(/&quot;/g, '"').replace(/&amp;/g, '&');
+  // One pass over every XML reference: `&quot;` as one server writes the quotes, `&#34;` as another does.
+  const etag = decodeXmlEntities((firstElementText(block, 'getetag') || '').trim());
   return { exists: true, etag: /[\r\n]/.test(etag) ? '' : etag };
 }
 
-module.exports = { checkLogin, refusedLogin, storageFailure, removeEmptyFolder, listFiles, readTextFile, readBinaryFile, writeFile, discardWritten, fileVersion, deleteFile, createFolder, isBrowsable, safeRelativePath, elementTexts, TEXT_EXTENSIONS, READ_CAP };
+module.exports = { checksFirst, checkLogin, refusedLogin, storageFailure, listFiles, readTextFile, readBinaryFile, writeFile, discardWritten, fileVersion, deleteFile, createFolder, isBrowsable, safeRelativePath, elementTexts, TEXT_EXTENSIONS, READ_CAP };

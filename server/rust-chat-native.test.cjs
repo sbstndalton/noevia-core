@@ -19,7 +19,7 @@ const grantFixture = require('../tests/server/chat-grant-fixture.cjs');
 const SECRET = 'qa-front-secret-0123456789abcdef';
 
 // One synthetic turn through the real handleChat: a manual project, the local default provider, a scripted engine.
-async function runTurn(t, { handoff = null, requested = false, caps = [], supervising = false, frames, headersFor = () => ({}), project: extra = {}, before = () => {}, headers = {}, deps = {}, history = [], boxes = {}, body: extraBody = {} } = {}) {
+async function runTurn(t, { handoff = null, requested = false, caps = [], supervising = false, frames, headersFor = () => ({}), project: extra = {}, before = () => {}, headers = {}, deps = {}, history = [], boxes = {}, body: extraBody = {}, onRes = () => {} } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'noevia-native-handoff-'));
   before(dir);
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -37,6 +37,7 @@ async function runTurn(t, { handoff = null, requested = false, caps = [], superv
   res.writeHead = () => {};
   res.write = (line) => { if (line.startsWith('data: ')) events.push(JSON.parse(line.slice(6))); return true; };
   res.end = () => { if (res.writableEnded) return; res.writableEnded = true; process.nextTick(() => { res.emit('finish'); res.emit('close'); }); };
+  onRes(res);
   const fetch = async (_url, options) => {
     requests.push(JSON.parse(options.body));
     const body = frames.map((f) => `data: ${JSON.stringify(f)}\n\n`).join('');
@@ -340,7 +341,7 @@ test('refusal names the first part of the turn the native executor does not do y
     ['skills', { skills: true }],
     ['provenance', { provenance: true }], ['framing-reasoner', { framingReasoner: true }], ['narrowed-tools', { narrowed: true }], ['tool-gate', { gate: true }],
     ['step-supervision', { supervision: true }], ['injected-sources', { injected: true }], ['page-save', { pageSave: true }],
-    ['deleted', { deleted: true }], ['stream-guard', { streamGuard: true }], ['chat-id', { chatIdNotText: true }]];
+    ['deleted', { deleted: true }], ['stream-guard', { streamGuard: true }], ['chat-id', { chatIdNotText: true }], ['diary-recovery', { diaryRecovery: true }]];
   for (const [why, change] of cases) assert.equal(native.refusal({ ...base, ...change }), why, JSON.stringify(change));
   // Attached images the answering model is handed (text and image parts on the last user message) are the executor's.
   const parts = [{ type: 'text', text: 'QA hello\n\n(Attached images: "qa-image.png")' }, { type: 'image_url', image_url: { url: 'data:image/png;base64,QQ==' } }];
@@ -401,6 +402,63 @@ test('a plain provider row hands off only to a front naming providers, with the 
   }
 });
 
+test('the sign-in row hands off only to a front naming both tokens, with this server\'s switch on and core\'s egress lock lifted (council p10-1)', () => {
+  assert.equal(native.SIGNIN_CAP, 'signin-transport-v1');
+  assert.equal(native.SIGNIN_SWITCH, 'NOEVIA_RUST_SIGNIN_TRANSPORT');
+  // The sign-in row as chat.cjs describes it: not the default row, external (provider-egress.cjs), the sign-in kind, no key.
+  const base = { diary: false, compactOnly: false, providerId: 'qa-signin', defaultProviderId: 'default', machine: false, external: true, chatgpt: true,
+    routeTarget: false, authorized: false, attachedImages: 0, retrievedImages: false, messages: [{ role: 'user', content: 'x' }], provenance: false,
+    framingReasoner: false, narrowed: false, gate: false, supervision: false, injected: false, pageSave: false };
+  const all = { ...base, providers: true, signin: true, signinSwitch: true };
+  assert.equal(native.signinRowFacts(all), true);
+  assert.equal(native.plainProviderRow(all), false, 'not a plain row');
+  // Core's own lock: the execute bridge does not run provider-egress.cjs's per-call rules yet, so the row stays here.
+  assert.equal(native.SIGNIN_EGRESS_AT_BRIDGE, false);
+  assert.equal(native.signinRow(all), false);
+  assert.equal(native.frontRow(all), false);
+  assert.equal(native.refusal(all), 'provider');
+  assert.equal(native.refusal({ ...all, authorized: true }), 'provider');
+  // Each of the three is needed, and only `true` counts.
+  for (const drop of ['providers', 'signin', 'signinSwitch']) {
+    for (const v of [false, undefined, 'yes', 1]) {
+      const t = { ...all, [drop]: v };
+      assert.equal(native.signinRowFacts(t), false, `${drop}=${v}`);
+      assert.equal(native.refusal(t), 'provider', `${drop}=${v}`);
+    }
+  }
+  // As before without them (the row stays here), whatever the front names.
+  assert.equal(native.refusal(base), 'provider');
+  assert.equal(native.refusal({ ...base, providers: true }), 'provider', 'providers alone keeps the sign-in row here');
+  assert.equal(native.refusal({ ...base, signin: true, signinSwitch: true }), 'provider', 'the sign-in token alone lifts nothing');
+  // Only the sign-in kind: an external row that is not it, a machine, a route target or the default row stays here.
+  for (const change of [{ chatgpt: false }, { machine: true }, { routeTarget: true }, { providerId: 'default' }]) {
+    assert.equal(native.signinRowFacts({ ...all, ...change }), false, JSON.stringify(change));
+  }
+  assert.equal(native.refusal({ ...all, chatgpt: false }), 'provider', 'an external keyed row stays here');
+  assert.equal(native.refusal({ ...all, machine: true }), 'provider');
+  assert.equal(native.refusal({ ...all, routeTarget: true }), 'provider');
+  assert.equal(native.signinRowFacts(null), false);
+  assert.deepEqual(native.refusals({ ...base, authorized: true }), ['provider', 'provider-key']);
+  // Every other reason still keeps the turn here (while the lock holds, after the row's own `provider`).
+  assert.equal(native.refusal({ ...all, diary: true }), 'diary');
+  assert.deepEqual(native.refusals({ ...all, provenance: true }).filter((r) => r === 'provider' || r === 'provenance'), ['provider', 'provenance']);
+
+  // The frame carries the front row's facts, as for a plain provider row (chat.cjs passes frontRow as providerRow;
+  // once the lock is lifted it is signinRowFacts' answer).
+  const title = { chatId: 'qa-chat', listId: null, firstMessage: 'QA', firstReply: '', enabled: true };
+  const turn = { startedAt: 1, model: 'qa-model', effort: 'default', providerId: 'qa-signin', providerLabel: 'QA sign-in',
+    upstreamUrl: 'https://qa-signin.example/v1/chat/completions', limitScope: 'qa', messages: [], tools: [], routes: [], writes: [], public: [],
+    automaticOnlyWrites: [], managerEnabled: true, modelLease: true, chatId: 'qa-chat', contextId: 'qa-chat', chatKey: 'qa-chat', title,
+    message: 'QA', streamIdleMs: 0 };
+  const limit = require('./chat-context.cjs').hostedLimit({ id: 'qa-signin', kind: 'chatgpt-oauth' });
+  const f = native.preparedTurn({ ...turn, providerRow: native.signinRowFacts(all), runtimeLimit: limit });
+  assert.equal(f.managerEnabled, false);
+  assert.equal(f.modelLease, false);
+  assert.equal(f.chat.title.enabled, false);
+  assert.deepEqual(f.runtimeLimit, { tokens: limit.limit, source: limit.limitSource });
+  assert.equal(f.upstreamUrl, turn.upstreamUrl);
+});
+
 test('refusals lists every reason in refusal\'s order; refusal is its first', () => {
   const base = { providerId: 'default', defaultProviderId: 'default', messages: [{ role: 'user', content: 'x' }] };
   assert.deepEqual(native.refusals(base), []);
@@ -410,6 +468,140 @@ test('refusals lists every reason in refusal\'s order; refusal is its first', ()
   // A check that throws (no messages list) is left out of the log's list; refusal() still answers as before.
   assert.deepEqual(native.refusals({ providerId: 'default', defaultProviderId: 'default', chatIdNotText: true }), ['chat-id']);
   assert.equal(native.refusal({ chatIdNotText: true }), 'chat-id');
+});
+
+test('a Diary extras turn hands off only to a front naming diary, unsupervised and untitled; a journaled preparation stays (R16)', async (t) => {
+  const diary = { project: { id: require('./diary-extras.cjs').PROJECT_ID, name: 'QA Diary extras' },
+    body: { spaceId: 'diary-extras', extrasEnabled: true, sessionId: 'qa-session-1' },
+    deps: { authService: { audit() {}, diaryEnabled: () => true }, chatTitles: { save() {} } } };
+  const all = ['skills', 'once', 'provenance', 'more-tools', 'retrieved-images', 'supervise', 'tool-gate', 'reasoner'];
+  const turn = async (options) => {
+    const logged = [];
+    const log = console.log;
+    console.log = (line) => logged.push(String(line));
+    try { return { ...(await runTurn(t, { requested: true, frames: answer, ...diary, ...options })), logged }; } finally { console.log = log; }
+  };
+  const kept = await turn({ caps: all });
+  assert.notEqual(kept.events.at(-1).type, 'prepared');
+  assert.ok(kept.logged.includes('[chat] native executor not used for this turn: diary'));
+  // Exactly as without the request.
+  const unasked = await runTurn(t, { frames: answer, ...diary });
+  assert.deepEqual(stable(kept.events), stable(unasked.events));
+  assert.equal(kept.requests.length, 1);
+  // With `diary` (and step supervision on): handed off, with Node's Diary differences in the frame.
+  const handed = await turn({ caps: [...all, 'diary'], supervising: true });
+  const frame = handed.events.at(-1);
+  assert.equal(frame.type, 'prepared');
+  assert.equal(handed.requests.length, 0);
+  assert.equal(frame.chat.id, 'diary-extra-qa-session-1');
+  assert.equal('supervise' in frame, false, 'a Diary space is never supervised');
+  assert.equal(frame.chat.title.enabled, false, 'a Diary turn gets no title');
+  assert.equal(frame.turn.declineEndsReply, false);
+  assert.equal(frame.turn.record, false);
+  // An ordinary turn of the same front keeps its title and supervision.
+  const plain = await runTurn(t, { requested: true, caps: all, supervising: true, frames: answer, deps: { chatTitles: { save() {} } } });
+  assert.equal(plain.events.at(-1).chat.title.enabled, true);
+  assert.equal(plain.events.at(-1).supervise, true);
+  // The Diary extras project outside a Diary space: handed off with its record and supervision, without a title.
+  const project = await turn({ caps: [...all, 'diary'], supervising: true, body: {} });
+  const projectFrame = project.events.at(-1);
+  assert.equal(projectFrame.type, 'prepared');
+  assert.equal(projectFrame.supervise, true);
+  assert.equal(projectFrame.chat.title.enabled, false);
+  assert.equal(projectFrame.turn.record, true);
+  assert.equal(projectFrame.turn.declineEndsReply, true);
+  // A preparation the client can recover (recoveryId) journals every event (diary-jobs.cjs): it stays here.
+  const journaled = await turn({ caps: [...all, 'diary'], body: { ...diary.body, recoveryId: 'qa-preparation-0001', entryDay: '2026-11-14' } });
+  assert.notEqual(journaled.events.at(-1).type, 'prepared');
+  assert.ok(journaled.logged.includes('[chat] native executor not used for this turn: diary-recovery'), journaled.logged.join('|'));
+});
+
+test('a recoverable Diary extras preparation hands off to a front naming diary-journal, whose op feeds and finishes its journal (R16)', async (t) => {
+  const caps = ['skills', 'once', 'provenance', 'more-tools', 'retrieved-images', 'supervise', 'tool-gate', 'reasoner', 'diary', 'diary-journal'];
+  let dir = null;
+  const handed = await runTurn(t, { requested: true, caps, frames: answer, before: (d) => { dir = d; },
+    project: { id: require('./diary-extras.cjs').PROJECT_ID, name: 'QA Diary extras' },
+    body: { spaceId: 'diary-extras', extrasEnabled: true, sessionId: 'qa-session-2', recoveryId: 'qa-preparation-0002', entryDay: '2026-11-14' },
+    deps: { authService: { audit() {}, diaryEnabled: () => true } } });
+  const frame = handed.events.at(-1);
+  assert.equal(frame.type, 'prepared');
+  assert.equal(handed.requests.length, 0);
+  const handle = frame.turn.diaryJournal;
+  assert.match(handle, /^[0-9a-f]{32}$/);
+  const record = () => JSON.parse(fs.readFileSync(path.join(dir, 'diary-conversations', '2026-11-14', 'qa-preparation-0002.json'), 'utf8'));
+  const active = () => JSON.parse(fs.readFileSync(path.join(dir, 'diary-conversations', 'active.json'), 'utf8')).files;
+  // handleChatTurn did not finish it at the cut: the record still runs, and this process says so.
+  assert.equal(record().state, 'running');
+  assert.deepEqual(active(), ['2026-11-14/qa-preparation-0002.json']);
+  const { call } = bridge();
+  const op = `${native.NATIVE_PREFIX}diary-journal`;
+  assert.equal((await call(op, { user: 'qa-other', handle, events: [], finish: false })).status, 404, 'another account');
+  for (const bad of [{ user: 'qa-user', handle, events: [] }, { user: 'qa-user', handle, events: {}, finish: false },
+    { user: 'qa-user', handle, events: ['x'], finish: false }, { user: 'qa-user', events: [], finish: false }, { handle, events: [], finish: false }]) {
+    assert.equal((await call(op, bad)).status, 400, JSON.stringify(bad));
+  }
+  assert.equal((await call(op, { user: 'qa-user', handle, events: [{ type: 'delta', text: 'QA prepared ' }], finish: false })).status, 204);
+  assert.equal(record().state, 'running');
+  assert.equal((await call(op, { user: 'qa-user', handle, events: [{ type: 'delta', text: 'answer.' }, { type: 'done' }], finish: true })).status, 204);
+  assert.deepEqual([record().state, record().content], ['complete', 'QA prepared answer.']);
+  assert.deepEqual(active(), []);
+  assert.equal((await call(op, { user: 'qa-user', handle, events: [], finish: true })).status, 404, 'finished once');
+  assert.equal(require('./rust-chat-journal.cjs').journals.size(), 0);
+});
+
+test('a recoverable preparation that stays here after all lets go of its journal, which Node finishes (R16)', async (t) => {
+  const journals = require('./rust-chat-journal.cjs').journals;
+  const caps = ['skills', 'once', 'provenance', 'more-tools', 'retrieved-images', 'supervise', 'tool-gate', 'reasoner', 'diary', 'diary-journal'];
+  const diary = { project: { id: require('./diary-extras.cjs').PROJECT_ID, name: 'QA Diary extras' },
+    deps: { authService: { audit() {}, diaryEnabled: () => true } } };
+  const body = (id, message) => ({ spaceId: 'diary-extras', extrasEnabled: true, sessionId: 'qa-session-3', recoveryId: id, entryDay: '2026-11-14', ...(message ? { message } : {}) });
+  const read = (dir, id) => JSON.parse(require('node:fs').readFileSync(path.join(dir, 'diary-conversations', '2026-11-14', `${id}.json`), 'utf8'));
+  // A text the executor cannot read (reserved-text): Node runs the turn, feeds the journal and finishes it complete.
+  let dir = null;
+  const reserved = await runTurn(t, { requested: true, caps, frames: answer, ...diary, before: (d) => { dir = d; }, body: body('qa-preparation-0003', 'QA \udbff\udc00 text') });
+  assert.notEqual(reserved.events.at(-1).type, 'prepared');
+  assert.equal(read(dir, 'qa-preparation-0003').state, 'complete');
+  assert.equal(journals.size(), 0);
+  // The client leaves before the cut: no frame goes out, the journal is not handed over and is finished at once.
+  let res = null;
+  const counts = require('./chat-handoff-counts.cjs').createCounts({ log: () => {} });
+  const left = await runTurn(t, { requested: true, caps, frames: answer, ...diary, before: (d) => { dir = d; }, onRes: (r) => { res = r; },
+    body: body('qa-preparation-0004'),
+    deps: { ...diary.deps, handoffCounts: counts, chatToolRouter: { select: async (ids) => { res.emit('close'); return { ids, routed: false }; } } } });
+  assert.equal(left.events.some((e) => e.type === 'prepared'), false);
+  assert.deepEqual(counts.snapshot().first, { aborted: 1 }, 'the client-gone check before the cut ended it');
+  assert.equal(read(dir, 'qa-preparation-0004').state, 'uncertain');
+  assert.equal(journals.size(), 0);
+});
+
+test('a turn of a chat deleted while it was prepared hands off only to a front naming deleted (R16)', async (t) => {
+  const deleted = { before: (dir) => require('./chat-lists.cjs').addTombstone(dir, 'qa-chat-1') };
+  const caps = ['skills', 'once', 'provenance', 'more-tools', 'retrieved-images', 'supervise', 'tool-gate', 'reasoner'];
+  const logged = [];
+  const log = console.log;
+  console.log = (line) => logged.push(String(line));
+  let kept, handed;
+  try {
+    kept = await runTurn(t, { requested: true, caps, frames: answer, ...deleted });
+    handed = await runTurn(t, { requested: true, caps: [...caps, 'deleted'], frames: answer, ...deleted });
+  } finally { console.log = log; }
+  assert.notEqual(kept.events.at(-1).type, 'prepared');
+  assert.ok(logged.includes('[chat] native executor not used for this turn: deleted'));
+  assert.equal(handed.events.at(-1).type, 'prepared');
+  assert.equal(handed.events.at(-1).chat.id, 'qa-chat-1');
+  assert.equal(handed.requests.length, 0);
+});
+
+test('every turn reaching the cut is counted by what kept it from the native executor, names and counts only (R16, R8 D19)', async (t) => {
+  const lines = [];
+  const counts = require('./chat-handoff-counts.cjs').createCounts({ log: (line) => lines.push(line) });
+  const handed = await runTurn(t, { requested: true, frames: answer, deps: { handoffCounts: counts } });
+  assert.equal(handed.events.at(-1).type, 'prepared');
+  await runTurn(t, { requested: true, supervising: true, frames: answer, deps: { handoffCounts: counts } });
+  await runTurn(t, { frames: answer, deps: { handoffCounts: counts } });
+  assert.deepEqual(counts.snapshot(), { turns: 3, first: { native: 1, 'step-supervision': 1, 'not-requested': 1 }, any: { 'step-supervision': 1 } });
+  // The first counted turn logs a line; the next ones wait for the 25th turn or the hour.
+  assert.deepEqual(lines, ['[chat] native hand-off counts after 1 turns: first native=1; any none']);
 });
 
 test('a provenance policy turn hands off only to a front naming provenance, and its frame says so (#769, R15)', async (t) => {

@@ -82,7 +82,7 @@ const until = async (check) => { for (let i = 0; i < 100 && !check(); i++) await
 
 // #2191 round 2: DELETE /api/projects/{id} is the Rust front's (noevia-rs tests/project_lifecycle.rs: the
 // directories it leaves, non-recursive; the storage sweep is queued in the index outbox, which
-// rust-index-outbox.cjs drains through project-sweep.cjs). Here it is refused before anything is removed.
+// the front runs: rust-project-storage.cjs FRONT_KINDS). Here it is refused before anything is removed.
 test('a project delete reaching Node is refused and removes nothing', async () => {
   const project = createProjectAs(testDataDir, frontUserId, { name: 'Synthetic sweep' });
   const dir = workspaceDirOf(project.id);

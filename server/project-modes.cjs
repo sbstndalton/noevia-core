@@ -6,8 +6,8 @@
 //
 // `modes` stays in projects.json as a storage name so older clients and the Rust front (which pass
 // it through untouched) keep working. It is now informational: the load migration makes sure it
-// names Chat, keeping every other recorded value (no data loss, idempotent), and writes from old
-// clients are accepted and normalised the same way rather than refused.
+// names Chat, keeping every other recorded value (no data loss, idempotent). Writes from old
+// clients are normalised the same way by the Rust front, which owns project creates and edits.
 const MODES = ['chat', 'cowork', 'code'];
 
 /** Ensure the stored list names Chat first; other recorded values are kept. True when it changed. */
@@ -19,13 +19,6 @@ function migrate(project) {
   if (before && before.length === next.length && before.every((mode, i) => mode === next[i])) return false;
   project.modes = next;
   return true;
-}
-
-/** A `modes` value from a request. Accepted for compatibility; it never turns Chat off. */
-function sanitize(value) {
-  if (!Array.isArray(value)) throw Object.assign(new Error('modes must be an array'), { status: 400 });
-  if (value.some((mode) => !MODES.includes(mode))) throw Object.assign(new Error(`modes may only contain ${MODES.join(', ')}`), { status: 400 });
-  return ['chat', ...MODES.filter((mode) => mode !== 'chat' && value.includes(mode))];
 }
 
 /** Every project takes chats (#1576); Cowork and Code stay recorded values only. */
@@ -40,4 +33,4 @@ function chatDestination(project) {
   return !!project && typeof project === 'object' && project.archived !== true;
 }
 
-module.exports = { MODES, migrate, sanitize, enabled, chatDestination };
+module.exports = { MODES, migrate, enabled, chatDestination };

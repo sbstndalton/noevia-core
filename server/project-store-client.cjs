@@ -307,6 +307,18 @@ function createClient({ port, token, fetchImpl = globalThis.fetch, timeoutMs = T
       if (status === 200 && body && body.ok === true) return body;
       throw failure(status, body);
     },
+    /** The seal-on-load migration of a plaintext provider key, done by the front (noevia-rs
+     *  provider_key_seal_host.rs, cargo feature and capability `rust-provider-key-seal`): one pass
+     *  over `user`'s providers.json under the file's lock with the current key. { sealed } (the
+     *  keys sealed by this call; 0 when none was left). A front without the op (404) throws code
+     *  SEAL_LEGACY_UNAVAILABLE, so the caller can keep its own migration; any other answer throws
+     *  the store's failure. The answer never holds a key. */
+    async providersSealLegacy(user) {
+      const { status, body } = await call('providers/seal-legacy', { user: String(user) }, RESEAL_WAIT_MS);
+      if (status === 200 && body && body.ok === true && Number.isSafeInteger(body.sealed) && body.sealed >= 0) return { sealed: body.sealed };
+      if (status === 404) throw Object.assign(new Error('the Rust front has no provider key seal'), { code: 'SEAL_LEGACY_UNAVAILABLE' });
+      throw failure(status, body);
+    },
     /** sbstndalton/noevia#2190 round 5: Sign in with ChatGPT's token broker (the Rust front,
      *  chatgpt_oauth_routes.rs). Each answers { ok: true, ... } or { ok: false, status, error, code }
      *  (the broker's refusal, written for people). A session may refresh and a catalogue read may

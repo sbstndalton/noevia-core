@@ -90,7 +90,7 @@ test('the Node duplicates are gone', () => {
   });
   assert.equal('connectorFiles' in diary || 'callDiaryFile' in diary, false);
   assert.equal('newProject' in require('./diary-extras.cjs'), false);
-  assert.equal('statusFor' in require('./storage-latch.cjs').createStorageLatch(), false);
+  assert.equal(fs.existsSync(path.join(__dirname, 'storage-latch.cjs')), false, 'the storage status and its latch are the front\'s (R10a)');
   // The marker the web supervisor and the release assembler look for.
   assert.ok(read('index.cjs').includes("require('./rust-diary-routes.cjs')"));
   // The inference maintenance gate is entered for the Diary routes Node answers and for no moved one
