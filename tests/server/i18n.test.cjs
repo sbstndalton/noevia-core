@@ -333,56 +333,52 @@ test('the translated Settings keywords exist beside the English ones',()=>{
 });
 
 // ── Model manager segment (#293) ────────────────────────────────────────────────────────────────
-// Every module in the ModelManagerPage lazy chunk that renders text. ModelManagerPage registers
-// the segment; the rest are only reachable through it (checked below).
-const MODELS_MODULES=['components/models/ModelManagerPage.tsx','components/models/ModelsSettings.tsx','components/models/RoutingModeSection.tsx','components/models/ModelCombobox.tsx','components/models/sections.ts','components/models/OverviewTab.tsx','components/models/LibraryTab.tsx','components/models/ServiceAssignments.tsx','components/models/assignments.ts','components/models/DownloadTab.tsx','components/models/ConfigureTab.tsx','components/models/GuidedOptimize.tsx','components/models/HardwareTab.tsx','components/models/BenchmarksTab.tsx','components/models/AutoTune.tsx','components/models/EvidenceList.tsx','components/models/TimeChart.tsx','components/models/mm-text.ts','components/models/backend-errors.ts','components/models/loader-lines.ts','components/models/register.ts','components/NativeCalibration.tsx','components/MtpControl.tsx','components/SamplingPresetsControl.tsx']
-  // A module added on the web side (ModelCombobox, #1009) is listed before that web change lands.
-  .filter((f)=>fs.existsSync(path.join(__dirname,'../../src',f)));
+// The classic Settings/ModelManagerPage chunk is gone; the web client's models/settings segment keys (mm.*, diarySettings.*,
+// serviceStatus.*) live in src/shared/i18n and v2 renders its own area catalogues. The rule that survives is "every such key a web
+// source file cites exists": it is checked over every source file the client has (not a hand-written module list that can filter to
+// nothing), and the scan itself is asserted non-empty and able to see a key, so it cannot pass by looking at nothing.
 const SRC=path.join(__dirname,'../../src');
 function srcFiles(){const out=[];(function walk(d){for(const f of fs.readdirSync(d)){const p=path.join(d,f);if(fs.statSync(p).isDirectory()){if(f!=='i18n')walk(p);}else if(/\.tsx?$/.test(f))out.push(path.relative(SRC,p).replace(/\\/g,'/'));}})(SRC);return out;}
 const inSegment=(s,k)=>Object.prototype.hasOwnProperty.call(ENSEG[s],k)||(Object.prototype.hasOwnProperty.call(ENSEG[s],`${k}.one`)&&Object.prototype.hasOwnProperty.call(ENSEG[s],`${k}.other`));
 
-test('mm.* keys are used only inside the model manager chunk, and every one it uses exists',()=>{
-  for(const file of srcFiles()){
-    const used=[...keysUsedIn(file)].filter(k=>SEGMENT_PREFIX.models.test(k));
-    if(!MODELS_MODULES.includes(file)){same(used,[],`${file} is outside the model manager chunk but uses ${used.join(', ')}`);continue;}
+test('the source scan behind the segment-key checks is not empty and sees a key',()=>{
+  const files=srcFiles();
+  // The assembled tree has noevia-web's shared/ and v2/ (hundreds of files); a missing or wrong SRC would give []. i18n dirs are skipped.
+  assert.ok(files.length>200,`only ${files.length} web source files found under ${SRC}`);
+  assert.ok(files.some(f=>f.startsWith('v2/'))&&files.some(f=>f.startsWith('shared/')),'scan must cover both v2/ and shared/');
+  assert.ok(!files.some(f=>f.includes('i18n/')),'catalogue files are not scanned as consumers');
+  // keysUsedIn must actually find quoted, key-shaped literals in the real files (it reads dotted literals such as 'settings.search').
+  const cited=new Set(files.flatMap(f=>[...keysUsedIn(f)]));
+  assert.ok(cited.size>100,`keysUsedIn found only ${cited.size} key literals across ${files.length} files`);
+  // The segments those keys are looked up in are themselves non-empty.
+  for(const s of ['models','settings'])assert.ok(Object.keys(ENSEG[s]).length>100,`${s} segment is nearly empty`);
+});
+
+test('every mm.* key a web source file cites exists in the models segment, and it cites no other lazy segment\'s keys',()=>{
+  const files=srcFiles();
+  for(const file of files){
+    const all=[...keysUsedIn(file)];
+    const used=all.filter(k=>SEGMENT_PREFIX.models.test(k));
     const missing=used.filter(k=>!inSegment('models',k));
     same(missing,[],`${file} uses mm.* keys the models segment lacks: ${missing.join(', ')}`);
-  }
-  // Everything else a model manager module cites is a base key (settings.title, common.cancel…),
-  // never another lazy segment's key, which would render as the key when opened on its own.
-  for(const file of MODELS_MODULES){
-    const foreign=[...keysUsedIn(file)].filter(k=>!SEGMENT_PREFIX.models.test(k)&&/^[a-z]+\.[a-zA-Z]/.test(k)&&(k in ENSEG.settings||k in ENSEG.projects||k in ENSEG.diary)&&!inBase(k));
+    // A file that cites mm.* keys must not also lean on another lazy segment's keys, which would render as the bare key when opened on its own.
+    if(!used.length)continue;
+    const foreign=all.filter(k=>!SEGMENT_PREFIX.models.test(k)&&/^[a-z]+\.[a-zA-Z]/.test(k)&&(k in ENSEG.settings||k in ENSEG.projects||k in ENSEG.diary)&&!inBase(k));
     same(foreign,[],`${file} uses another segment's keys: ${foreign.join(', ')}`);
   }
 });
 
 test('no mm.* key is in the base catalogue (the model manager strings are their own segment)',()=>{
+  assert.ok(Object.keys(EN).length>500,'the base catalogue is nearly empty');
   const base=Object.keys(EN).filter(k=>SEGMENT_PREFIX.models.test(k));
   same(base,[],'mm.* keys in the base catalogue');
 });
 
-// live-engine-note.ts (#1485) is a pure helper of SettingsView's Service status, so it is in the Settings
-// chunk only while SettingsView is its sole importer (checked below).
-const SETTINGS_STATUS_FILES=['components/SettingsView.tsx','components/McpStatus.tsx','components/DiaryConnectors.tsx','live-engine-note.ts']
-  // A module added on the web side (live-engine-note, #1485) is listed before that web change lands.
-  .filter((f)=>fs.existsSync(path.join(__dirname,'../../src',f)));
-test('Diary & storage and Service status use only Settings-segment or base keys, and all of them exist',()=>{
-  for(const file of SETTINGS_STATUS_FILES){
-    const used=[...keysUsedIn(file)].filter(k=>/^(diarySettings|serviceStatus|settings|models)\./.test(k));
+test('Diary & storage and Service status keys a web source file cites all exist (base or Settings segment)',()=>{
+  for(const file of srcFiles()){
+    const used=[...keysUsedIn(file)].filter(k=>/^(diarySettings|serviceStatus)\./.test(k));
     const missing=used.filter(k=>!inBase(k)&&!inSegment('settings',k));
     same(missing,[],`${file} uses keys the Settings segment lacks: ${missing.join(', ')}`);
-  }
-  // Nothing outside the Settings chunk may cite these (StoragePicker and DiarySharing also render
-  // in the Diary view and the setup wizard, where the Settings segment is not registered).
-  for(const file of srcFiles()){
-    if(SETTINGS_STATUS_FILES.includes(file))continue;
-    const used=[...keysUsedIn(file)].filter(k=>/^(diarySettings|serviceStatus)\./.test(k));
-    same(used,[],`${file} uses Diary & storage / Service status keys outside the Settings chunk`);
-  }
-  if(SETTINGS_STATUS_FILES.includes('live-engine-note.ts')){
-    const noteImporters=srcFiles().filter(f=>/from '(?:\.\.?\/)+live-engine-note'/.test(fs.readFileSync(path.join(SRC,f),'utf8')));
-    same(noteImporters,['components/SettingsView.tsx'],'live-engine-note is imported only by SettingsView');
   }
 });
 
