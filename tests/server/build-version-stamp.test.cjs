@@ -39,7 +39,14 @@ test('a release SHA passed as STAMP_VERSION reaches dist/version.json, the stamp
 
     const html = fs.readFileSync(path.join(outDir, 'index.html'), 'utf8');
     // The v2 page's own favicon is a hashed file under /v2-assets/ (it changes name on its own); the shared icons outside it carry the stamp.
-    assert.match(html, new RegExp(`href="/apple-touch-icon\\.png\\?v=${sha}"`));
+    // Every stamped icon URL in the page must carry exactly the build's sha (no stale or default stamp), and the apple-touch-icon must be one.
+    const stamps = [...html.matchAll(/href="\/apple-touch-icon\.png\?v=([^"]*)"/g)].map((m) => m[1]);
+    assert.deepEqual(stamps, [sha], `apple-touch-icon stamps in index.html: ${JSON.stringify(stamps)}`);
+    assert.ok(!/apple-touch-icon\.png(?!\?v=)/.test(html), 'an unstamped apple-touch-icon.png link is left in index.html');
+    // The page's own favicon is the hashed build output: /v2-assets/favicon-<hash>.svg, and that file exists in the build.
+    const favicon = html.match(/<link rel="icon" href="(\/v2-assets\/favicon-[A-Za-z0-9_-]+\.svg)"/);
+    assert.ok(favicon, 'index.html has no hashed /v2-assets/ favicon link');
+    assert.ok(fs.existsSync(path.join(outDir, favicon[1])), `${favicon[1]} is not in the build output`);
 
     const manifest = fs.readFileSync(path.join(outDir, 'manifest.webmanifest'), 'utf8');
     assert.match(manifest, new RegExp(`\\?v=${sha}"`));

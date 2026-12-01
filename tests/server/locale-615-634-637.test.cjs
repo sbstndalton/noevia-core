@@ -194,8 +194,17 @@ test('#636 the shared Models helpers format sizes through the locale helpers', (
   assert.match(mm, /export const human = \(text: string\) => localizeSizeText\(text, appLocale\(\)\)/);
 });
 
-test('#636 the skill limit the catalogue names (32 KiB) is the server limit', () => {
-  assert.match(read('server/instruction-skills.cjs'), /const MAX_BODY = 32768;/);
+test('#636 the skill limit the client shows is the server limit', () => {
+  const server = read('server/instruction-skills.cjs').match(/const MAX_BODY = (\d+);/);
+  assert.ok(server, 'server/instruction-skills.cjs no longer declares MAX_BODY');
+  assert.equal(Number(server[1]), 32768);
+  // The client half: v2 owns the limit text in skills-model.ts (SKILL_LIMIT) and the "How to add" hint passes it into the
+  // projects.skill.toolboxes sentence ("The file can be up to {limit}"). The number shown must be the server's MAX_BODY.
+  const client = read('src/v2/lib/skills-model.ts').match(/export const SKILL_LIMIT = '(\d+) (KB|KiB)';/);
+  assert.ok(client, 'src/v2/lib/skills-model.ts no longer exports SKILL_LIMIT as "<n> KB"');
+  assert.equal(Number(client[1]) * 1024, Number(server[1]), `the client says ${client[0]} but the server accepts ${server[1]} bytes`);
+  assert.match(read('src/v2/surfaces/ProjectSkills.tsx'), /t\('projects\.skill\.toolboxes', \{ limit: SKILL_LIMIT \}\)/, 'the hint no longer passes SKILL_LIMIT');
+  assert.match(read('src/v2/i18n/projects/en-GB.ts'), /"projects\.skill\.toolboxes": "[^"]*\{limit\}/, 'the hint sentence lost its {limit}');
 });
 
 // ── #637: the Diary in the phone preview ─────────────────────────────────────────────────────────
