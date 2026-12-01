@@ -8,7 +8,7 @@
 # DAV_PARSE_WASM_SHA256 or the image build fails and every *_IMPL=wasm switch refuses to load it.
 # Read by server/dav-parse-wasm.cjs, noevia-core CI and noevia's build/web.Dockerfile. The ref must
 # be on noevia-rs main before a release pins this core commit (noevia CI checks it).
-NOEVIA_RS_REF=78979a5393ccfad5fd0da536bacb7a9e18d52da5
-NOEVIA_RS_SHA256=a236031316e9fc47a6bed5079ef88f04239c72d27f94f564a97d4660ec593b41
-DAV_PARSE_WASM_SHA256=69716e2bfac6508c229db80e093d3dd805321da7293d9fbc03289bf3b6c68c05
+NOEVIA_RS_REF=b92b9b26fdf7ddf018ad33b6316d23f2a8b2b786
+NOEVIA_RS_SHA256=58ac8798bb8d248f097052cd5c73b3d067a512ad6b12f384dcebb5a80704d0bf
+DAV_PARSE_WASM_SHA256=37e4685ab0ed22cdfbfff0aaa1b24fb3046559ff396121a927282b5c6f019a5f
 # #2295: shared untuned scan/signature source, verified GitHub archive and deterministic binary.
