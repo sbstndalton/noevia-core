@@ -271,25 +271,45 @@ function fairShares(needs, budget) {
 }
 
 /**
+ * Split the system parts by AUTHOR for routerInput (#3547). Allow-list: only a part named in `app` is app-written
+ * (time block, frame block); a part in `skip` is left out (linked-chat brains, the date block, the file excerpts the
+ * caller passes as `files`); a part in `split` is replaced by its `{ app, user }` pieces (custom instructions: the
+ * style lines are the app's, the free text is the user's). Everything else is user-written and counts toward complete.
+ * @returns {{ system: string, appSystem: string }}
+ */
+function splitSystemByAuthor(parts, { skip = [], app = [], split = new Map() } = {}) {
+  const skipped = new Set(skip), appSet = new Set(app);
+  const user = [], appText = [];
+  for (const part of Array.isArray(parts) ? parts : []) {
+    if (!part || skipped.has(part)) continue;
+    if (split.has(part)) { const { app: a, user: u } = split.get(part); if (a) appText.push(a); if (u) user.push(u); continue; }
+    (appSet.has(part) ? appText : user).push(part);
+  }
+  return { system: user.join('\n\n'), appSystem: appText.join('\n\n') };
+}
+
+/**
  * What the router role is asked about, as up to `maxChunks` strings of at most `chunkChars` each.
  * Covers, in this order: the message, the recent history (most recent first), the attached-file text,
- * the context (the app's own system prompt) and the attachment names. USER content (the message, the
- * history, `files` and the attachment names) gets the room first, by fair shares (an empty or short
- * section gives its unused room to the others), so neither history nor attachments is ever dropped for
- * a long message. The app's own system text takes what is left and is never a reason for
- * `complete: false` (#3547): it is app-authored, holds no user data, and filled the whole chunk on
- * every turn. What does not fit is still covered by the deterministic pre-rules, which the caller runs
- * over the whole text first. `complete` is false when any USER content was dropped or cut: the
- * sensitivity check then may not clear the turn for cloud (#1640).
+ * the user-written system text (`system`: custom instructions, memory, project name/goal/instructions,
+ * shared Code tasks, notices that quote file names, skills), the attachment names and, last, the
+ * app-written system text (`appSystem`: the time block, style lines, the frame block). Everything the
+ * user wrote gets the room first, by fair shares (an empty or short section gives its unused room to
+ * the others), so neither history nor attachments is ever dropped for a long message. The app's own
+ * text takes what is left and is never a reason for `complete: false` (#3547): it holds no user data.
+ * What does not fit is still covered by the deterministic pre-rules, which the caller runs over the
+ * whole text first. `complete` is false when any USER-authored content was dropped or cut: the
+ * sensitivity check then may not clear the turn for cloud (#1640). More room for user content is the
+ * operator knob NOEVIA_ROUTER_CHUNKS, never an exemption.
  * @returns {{ chunks: string[], complete: boolean }}
  */
-function routerInput({ message, system, files, history, attachments }, { chunkChars = ROUTER_CHUNK_CHARS, maxChunks = ROUTER_MAX_CHUNKS } = {}) {
+function routerInput({ message, system, appSystem, files, history, attachments }, { chunkChars = ROUTER_CHUNK_CHARS, maxChunks = ROUTER_MAX_CHUNKS } = {}) {
   const size = Math.max(200, Math.min(ROUTER_CHUNK_CHARS * 4, Math.floor(Number(chunkChars) || ROUTER_CHUNK_CHARS)));
   const count = Math.max(1, Math.min(MAX_CHUNKS_CAP, Math.floor(Number(maxChunks) || ROUTER_MAX_CHUNKS)));
   // #1640 review: whether the router saw ALL of what a cloud route would send of the USER's content. Every
   // user section below is sent: the message, every history entry (chat.cjs sends all of mappedHistory),
-  // a free chat's attached-file text and the attachment names (named in notes to an external provider).
-  // Any of it dropped or cut: not complete. The app's own system text is not user data (#3547).
+  // a free chat's attached-file text, the user-written system text and the attachment names (named in notes
+  // to an external provider). Any of it dropped or cut: not complete. Only app-written text is exempt (#3547).
   let complete = true;
   const entries = (Array.isArray(history) ? history : []).filter(Boolean);
   if (entries.length > 40) complete = false;
@@ -306,8 +326,9 @@ function routerInput({ message, system, files, history, attachments }, { chunkCh
     ['Message', String(message || ''), true],
     ['Recent history (most recent first)', hist, true],
     ['Attached files', String(files || ''), true],
-    ['Context', String(system || ''), false],
+    ['Context', String(system || ''), true],
     ['Attachments', names, true],
+    ['App context', String(appSystem || ''), false],
   ].filter(([, text]) => text.trim());
   if (!sections.length) return { chunks: [], complete };
   const SEP = '\n\n';
@@ -495,5 +516,5 @@ function decisionCodes(entry) {
 }
 
 module.exports = { MODES, WHEN_SENSITIVE, OPTIONS, FILE, ALLOWED_KEY, normalize, read, allowedModes,
-  effectiveMode, projectOverride, withProjectOverride, preRule, hasDiaryContent, routerChunks, routerInput, chunkCharsFor, ROUTER_CHUNK_CHARS, ROUTER_MAX_CHUNKS, routerMaxChunks, createSensitivity, resolveRoute, chatFlags, cloudModel, ibanValid, luhn,
+  effectiveMode, projectOverride, withProjectOverride, preRule, hasDiaryContent, routerChunks, routerInput, splitSystemByAuthor, chunkCharsFor, ROUTER_CHUNK_CHARS, ROUTER_MAX_CHUNKS, routerMaxChunks, createSensitivity, resolveRoute, chatFlags, cloudModel, ibanValid, luhn,
   SENSITIVITY_DEADLINE_MS, decisionCodes };

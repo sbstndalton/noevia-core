@@ -919,6 +919,15 @@ test('#1640 review: a marker deep in project excerpts or a free chat\'s attached
   assertKeptLocal(await partialRun(t, { message: 'Summarize this file.', ragOverride, freeChatId: 'c-synthetic-1640', project: { files } }), 'free-chat attached file');
 });
 
+test('#3547 review: a marker deep in the project\'s own instructions or goal keeps the turn local (partial): user-written system text is covered', async (t) => {
+  // These ride in the system text; the first version of #3547 exempted all of it, so a cut here cleared the turn for cloud.
+  assertKeptLocal(await partialRun(t, { message: 'Reply with the word ok.', project: { instructions: `${padding(1200)} ${PRIVATE_MARKER} end.` } }), 'long project instructions');
+  assertKeptLocal(await partialRun(t, { message: 'Reply with the word ok.', project: { goal: `${padding(1200)} ${PRIVATE_MARKER} end.` } }), 'long project goal');
+  // Short ones the router reads whole are still decided by the service: clear goes to cloud.
+  const clear = await partialRun(t, { message: 'Reply with the word ok.', project: { instructions: 'Answer briefly.', goal: 'Synthetic goal.' } });
+  assert.deepEqual(clear.meta.routing, { route: 'cloud', reason: 'mode' });
+});
+
 test('#1640 review: a marker in a 1,200-character history entry keeps the turn local (partial), also past the history truncation', async (t) => {
   const entry = (role, content) => ({ role, content });
   // One long entry, the marker past the router's first 1,000 characters.
@@ -952,6 +961,7 @@ test('#1640 review: routerInput reports complete only when nothing that is sent 
   assert.deepEqual(rm.routerChunks({ message: 'hi' }), rm.routerInput({ message: 'hi' }).chunks, 'routerChunks is routerInput\'s chunks');
   const cut = (input, label) => assert.equal(rm.routerInput(input).complete, false, label);
   cut({ message: padding(1200) }, 'a long message');
+  cut({ message: 'hi', system: padding(1200) }, 'long user-written context');
   cut({ message: 'hi', files: padding(1200) }, 'long attached-file text');
   cut({ message: 'hi', history: [{ role: 'user', content: padding(1200) }] }, 'a long history entry');
   cut({ message: 'hi', history: Array.from({ length: 41 }, () => ({ role: 'user', content: 'x' })) }, 'more than 40 history entries');
@@ -966,47 +976,98 @@ test('#1640 review: routerInput reports complete only when nothing that is sent 
 });
 
 test('#3547: the app\'s own system text never makes the router input partial; user content over the chunk still does', () => {
-  // The app's own system prompt alone fills the chunk (production: every turn logged cause "partial").
-  const bigSystem = padding(5000);
-  const sysOnly = rm.routerInput({ message: 'hi', system: bigSystem, history: [{ role: 'user', content: 'earlier' }], attachments: ['a.md'] });
-  assert.equal(sysOnly.complete, true, 'system-prompt-only overflow is complete');
-  assert.equal(sysOnly.chunks.join('').length <= rm.ROUTER_CHUNK_CHARS, true, 'still bounded to the chunk');
-  assert.equal(rm.routerInput({ message: 'hi', system: padding(1200) }).complete, true);
-  // The user's content comes first: a 900-character message plus a huge system prompt keeps the whole message.
+  // The app's own text alone fills the chunk (production: every turn logged cause "partial").
+  const bigApp = padding(5000);
+  const appOnly = rm.routerInput({ message: 'hi', appSystem: bigApp, history: [{ role: 'user', content: 'earlier' }], attachments: ['a.md'] });
+  assert.equal(appOnly.complete, true, 'app-text-only overflow is complete');
+  assert.equal(appOnly.chunks.join('').length <= rm.ROUTER_CHUNK_CHARS, true, 'still bounded to the chunk');
+  assert.equal(rm.routerInput({ message: 'hi', appSystem: padding(1200) }).complete, true);
+  // The user's content comes first: a 900-character message plus a huge app text keeps the whole message.
   const message = `Synthetic start. ${padding(880)}END-OF-MESSAGE`;
-  const long = rm.routerInput({ message, system: bigSystem });
+  const long = rm.routerInput({ message, appSystem: bigApp });
   assert.equal(long.complete, true);
   assert.ok(long.chunks.join('').includes('END-OF-MESSAGE'), 'the app text did not displace user text');
   // The app's text only takes what user content leaves: with room, it is in the chunk.
-  assert.ok(rm.routerInput({ message: 'hi', system: 'APP-CONTEXT-MARK' }).chunks.join('').includes('APP-CONTEXT-MARK'));
-  // User content over the chunk is still partial, with or without a system prompt (the #1640 rule).
-  for (const system of ['', bigSystem]) {
-    assert.equal(rm.routerInput({ message: padding(1200), system }).complete, false, 'long message');
-    assert.equal(rm.routerInput({ message: 'hi', files: padding(1200), system }).complete, false, 'long attached-file text');
-    assert.equal(rm.routerInput({ message: 'hi', history: [{ role: 'user', content: padding(1200) }], system }).complete, false, 'long history entry');
-    assert.equal(rm.routerInput({ message: 'hi', history: Array.from({ length: 41 }, () => ({ role: 'user', content: 'x' })), system }).complete, false, '41 history entries');
-    assert.equal(rm.routerInput({ message: 'hi', attachments: Array.from({ length: 80 }, (_, i) => `file-${i}-synthetic-name.md`), system }).complete, false, 'many attachment names');
+  assert.ok(rm.routerInput({ message: 'hi', appSystem: 'APP-CONTEXT-MARK' }).chunks.join('').includes('APP-CONTEXT-MARK'));
+  // User content over the chunk is still partial, with or without app text (the #1640 rule).
+  for (const appSystem of ['', bigApp]) {
+    assert.equal(rm.routerInput({ message: padding(1200), appSystem }).complete, false, 'long message');
+    assert.equal(rm.routerInput({ message: 'hi', files: padding(1200), appSystem }).complete, false, 'long attached-file text');
+    assert.equal(rm.routerInput({ message: 'hi', system: padding(1200), appSystem }).complete, false, 'long user-written system text');
+    assert.equal(rm.routerInput({ message: 'hi', history: [{ role: 'user', content: padding(1200) }], appSystem }).complete, false, 'long history entry');
+    assert.equal(rm.routerInput({ message: 'hi', history: Array.from({ length: 41 }, () => ({ role: 'user', content: 'x' })), appSystem }).complete, false, '41 history entries');
+    assert.equal(rm.routerInput({ message: 'hi', attachments: Array.from({ length: 80 }, (_, i) => `file-${i}-synthetic-name.md`), appSystem }).complete, false, 'many attachment names');
   }
-  // Attached-file text that fits is read and complete.
-  const withFiles = rm.routerInput({ message: 'hi', files: 'FILE-TEXT-MARK', system: bigSystem });
+  // Attached-file text and user-written system text that fit are read and complete.
+  const withFiles = rm.routerInput({ message: 'hi', files: 'FILE-TEXT-MARK', system: 'USER-SYSTEM-MARK', appSystem: bigApp });
   assert.equal(withFiles.complete, true);
-  assert.ok(withFiles.chunks.join('').includes('FILE-TEXT-MARK'));
+  assert.ok(withFiles.chunks.join('').includes('FILE-TEXT-MARK') && withFiles.chunks.join('').includes('USER-SYSTEM-MARK'));
+  // More chunks (the operator knob) give user content the room; the default is unchanged.
+  assert.equal(rm.routerInput({ message: 'hi', system: padding(1500) }, { maxChunks: 4 }).complete, true);
 });
 
-test('#3547: a system-prompt-only overflow reaches the not-qualified cause, user overflow stays partial', async () => {
+test('#3547 review: every user-authored part of the system text counts toward complete; only app-written text is exempt', () => {
+  const settings = { text: `CUSTOM-INSTRUCTIONS ${padding(1200)}`, style: 'concise', advanced: { length: 'short', tone: 'auto', formatting: 'auto', emoji: 'auto' }, language: 'German' };
+  const ai = require('./account-instructions.cjs');
+  const accountPart = ai.systemPart(settings);
+  const styleText = ai.styleLines(settings).join('\n');
+  const timePart = 'TIME-BLOCK today is a synthetic day';
+  const frameBlock = 'Chat frame (set by the user): synthetic';
+  const brainBlock = 'BRAIN-BLOCK';
+  const excerptPart = 'Relevant knowledge-file excerpts for this message:\nEXCERPT';
+  const split = (parts) => rm.splitSystemByAuthor(parts, { skip: [brainBlock, timePart, excerptPart], app: [frameBlock], split: new Map([[accountPart, { app: styleText, user: settings.text }]]) });
+  const input = (parts) => { const s = split(parts); return rm.routerInput({ message: 'Summarise this article.', system: s.system, appSystem: s.appSystem }); };
+  // The split itself: custom text is the user's, the style lines, the frame block and nothing else are the app's.
+  const s = split([accountPart, timePart, 'memory', frameBlock, brainBlock, excerptPart]);
+  assert.ok(s.system.includes('CUSTOM-INSTRUCTIONS') && s.system.includes('memory'));
+  assert.ok(!s.system.includes('Keep replies short') && !s.system.includes('Chat frame'));
+  assert.ok(s.appSystem.includes('Keep replies short') && s.appSystem.includes('Reply in German') && s.appSystem.includes('Chat frame'));
+  assert.ok(!s.system.includes('TIME-BLOCK') && !s.appSystem.includes('TIME-BLOCK') && !s.appSystem.includes('BRAIN-BLOCK') && !s.system.includes('EXCERPT'));
+  // Each user-authored part, when cut by the chunk, makes the input partial (fails before the fix, which exempted all of it).
+  const longMemory = `Account memory (facts the user told you):\n- ${padding(1200)}`;
+  const parts = {
+    'custom instructions': accountPart,
+    'account memory': longMemory,
+    'project name': `You are working inside the user's project "${padding(1200)}".`,
+    'project goal': `Project goal: ${padding(1200)}`,
+    'project instructions': `Project instructions (follow closely):\n${padding(1200)}`,
+    'shared Code tasks': `Recent Code tasks in this project:\n${padding(1200)}`,
+    'file-name notice': `These sources are stored only; their contents are NOT available to the model: "${padding(1200)}.md". Do not claim to know their contents.`,
+    'skill block': `Available skills:\n${padding(1200)}`,
+  };
+  for (const [label, part] of Object.entries(parts)) {
+    assert.equal(input([part]).complete, false, `${label} cut: partial`);
+    assert.equal(input([timePart, frameBlock, part]).complete, false, `${label} cut beside app text: partial`);
+    // The same part, short, fits and is complete (and is read by the router).
+    const short = label === 'custom instructions' ? ai.systemPart({ ...settings, text: 'SHORT-CUSTOM' }) : `${label.toUpperCase()} short`;
+    assert.equal(input([short]).complete, true, `${label} short: complete`);
+  }
+  assert.equal(rm.routerInput({ message: 'x', system: split([longMemory]).system }).complete, false, 'long memory gives complete:false');
+  // App-only overflow stays complete (so it ends at not-qualified, not partial): a huge frame block and style lines only.
+  const bigFrame = `Chat frame (set by the user): ${padding(5000)}`;
+  const appOnly = rm.splitSystemByAuthor([bigFrame, timePart], { skip: [timePart], app: [bigFrame] });
+  assert.equal(appOnly.system, '');
+  assert.equal(rm.routerInput({ message: 'Summarise this article.', ...appOnly }).complete, true);
+});
+
+test('#3547: an app-text-only overflow reaches the not-qualified cause; user overflow, including long memory, stays partial', async () => {
   let asked = 0;
   const decide = async () => { asked += 1; return { selected: 'not_sensitive', scores: { sensitive: 0.1, not_sensitive: 0.9 }, confidence: 0.9 }; };
   // The production setup: no qualified model (QUALIFIED.sensitivity is empty).
   const logs = [];
   const check = rm.createSensitivity({ decide, qualified: [], log: (e) => logs.push(e) });
-  assert.deepEqual(await check(rm.routerInput({ message: 'Reply ok.', system: padding(5000) })), { flagged: true, flag: 'unavailable', cause: 'not-qualified' });
-  assert.deepEqual(await check(rm.routerInput({ message: padding(1200), system: padding(5000) })), { flagged: true, flag: 'unavailable', cause: 'partial' });
-  assert.deepEqual(logs.map((e) => e.cause), ['not-qualified', 'partial']);
+  assert.deepEqual(await check(rm.routerInput({ message: 'Reply ok.', appSystem: padding(5000) })), { flagged: true, flag: 'unavailable', cause: 'not-qualified' });
+  assert.deepEqual(await check(rm.routerInput({ message: padding(1200), appSystem: padding(5000) })), { flagged: true, flag: 'unavailable', cause: 'partial' });
+  assert.deepEqual(await check(rm.routerInput({ message: 'Reply ok.', system: `Account memory:\n${padding(5000)}` })), { flagged: true, flag: 'unavailable', cause: 'partial' });
+  assert.deepEqual(logs.map((e) => e.cause), ['not-qualified', 'partial', 'partial']);
   assert.equal(asked, 0);
-  // With a qualified model, a complete input (system overflow only) is asked and can clear the turn.
+  // With a qualified model, a complete input (app text overflow only) is asked and can clear the turn; long memory is never cleared.
   const clear = qualifiedSensitivity({ decide });
-  assert.deepEqual(await clear(rm.routerInput({ message: 'Reply ok.', system: padding(5000) })), { flagged: false, flag: null });
+  assert.deepEqual(await clear(rm.routerInput({ message: 'Reply ok.', appSystem: padding(5000) })), { flagged: false, flag: null });
   assert.equal(asked, 1);
+  const memory = await clear(rm.routerInput({ message: 'Summarise this article.', system: `Account memory:\n${padding(5000)}` }));
+  assert.equal(memory.flagged, true, 'a cut memory is not cleared for cloud');
+  assert.equal(asked, 1, 'a partial input is not even asked');
 });
 
 test('#1640 review: createSensitivity does not ask about a partial input, and a plain array keeps its meaning', async () => {
