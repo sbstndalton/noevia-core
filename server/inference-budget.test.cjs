@@ -49,12 +49,14 @@ test('an administrator saves the budget; it persists and wins over the deploymen
   assert.equal(createInferenceBudget({ store, env: { INFERENCE_MEMORY_BUDGET_GIB: '12' }, readMeminfo: meminfo(64) }).budgetGib(), 24.5);
 });
 
-test('the budget is validated from 2 GiB to host RAM less 4 GiB, read from /proc/meminfo', () => {
+test('the budget is validated from 2 GiB up; the host RAM is reported but does not cap it', () => {
   const b = createInferenceBudget({ store: memStore(), env: {}, readMeminfo: meminfo(29.7) });
-  assert.deepEqual(b.range(), { minGib: 2, maxGib: 25, hostRamGib: 29.7 });
-  for (const bad of [1.9, 25.5, 0, -3, '16', null, Number.NaN, 8.25]) assert.throws(() => b.save({ budgetGib: bad }, 'a'), e => e.status === 400 && e.messageId === 'invalidBudget', String(bad));
+  assert.deepEqual(b.range(), { minGib: 2, maxGib: 1000000, hostRamGib: 29.7 });
+  for (const bad of [1.9, 1000000.5, 0, -3, '16', null, Number.NaN, 8.25]) assert.throws(() => b.save({ budgetGib: bad }, 'a'), e => e.status === 400 && e.messageId === 'invalidBudget', String(bad));
   assert.equal(b.save({ budgetGib: 2 }, 'a').budgetGib, 2);
   assert.equal(b.save({ budgetGib: 25 }, 'a').budgetGib, 25);
+  assert.equal(b.save({ budgetGib: 100000 }, 'a').budgetGib, 100000);
+  assert.equal(b.budgetGib(), 100000);
   // Unreadable meminfo (not Linux): a wide upper bound instead of refusing every value.
   const blind = createInferenceBudget({ store: memStore(), env: {}, readMeminfo: () => { throw Error('ENOENT'); } });
   assert.equal(blind.range().hostRamGib, null); assert.equal(blind.save({ budgetGib: 48 }, 'a').budgetGib, 48);
