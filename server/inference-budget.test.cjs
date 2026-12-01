@@ -63,11 +63,11 @@ test('the budget is validated from 2 GiB up; the host RAM is reported but does n
   assert.equal(hostRamGib(() => 'garbage'), null);
 });
 
-test('a saved budget larger than a smaller host can hold is limited on read', () => {
+test('a saved budget larger than this host is kept on read (no host-RAM cap since 2026-12-01)', () => {
   const store = memStore();
   createInferenceBudget({ store, env: {}, readMeminfo: meminfo(128) }).save({ budgetGib: 100 }, 'a');
   const later = createInferenceBudget({ store, env: {}, readMeminfo: meminfo(29.7) }).get();
-  assert.equal(later.budgetGib, 25); assert.equal(later.limited, true);
+  assert.equal(later.budgetGib, 100); assert.equal(later.limited, false); assert.equal(later.hostRamGib, 29.7);
 });
 
 test('#2266: a failed boot read is diagnosed without leaking the row or error', () => {
