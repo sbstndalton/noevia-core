@@ -12,6 +12,10 @@
 //   - `stage2`: the 400 seeded service-limit cases of the former differential test (the request sent);
 //   - `shapes`: the JS option shaping for both wordings;
 //   - `sweep`: the JS patterns for every UTF-16 code unit as batch hashes.
+// #3547: with limits the port now caps the Stage 2 options so each label has 40 characters (noevia-rs tool-gate
+// TARGET_LABEL_CHARS), which the frozen JS did not: the request of a capped case holds fewer tools (never more, never
+// another one's label) and a tool left out cannot be picked, so such a case may only be answered more weakly. The
+// frozen tests below allow exactly that, per case, and say how many cases it is.
 // Both files are frozen and sha256-pinned: the JS rules and their generator are gone, and neither may be
 // regenerated through the Rust path (that would erase the independent reference). Provenance (also in the
 // frozen file's `note`): frozen from noevia-core at 2e0f70d with the dav-parse.wasm that server/dav-parse.lock
@@ -38,12 +42,13 @@ const { SERVICE_LIMITS } = require('../../server/decision-settings.cjs');
 const FILE = path.join(__dirname, '../fixtures/tool-gate.v1.json');
 const FROZEN_FILE = path.join(__dirname, '../fixtures/tool-gate-js.v1.json');
 // The frozen references are pinned: changing either is a deliberate act that also changes these.
-const PINS = { [FILE]: 'a3aa82bfd5d579890348c7a6643e30237889a81b45d0f970a416b413c6d59558', [FROZEN_FILE]: '3e4a1fa8621efbaebc2cae65211735b2cdf32ab4dc7d835cc7e263603be94bea' };
+const PINS = { [FILE]: 'a53813d9cd4a2f96d9b3cedb0b65b7069f6bdf2da9bb90268868b86c6f98e090', [FROZEN_FILE]: '3e4a1fa8621efbaebc2cae65211735b2cdf32ab4dc7d835cc7e263603be94bea' };
 const fixtures = JSON.parse(fs.readFileSync(FILE, 'utf8'));
 const FROZEN = JSON.parse(fs.readFileSync(FROZEN_FILE, 'utf8'));
 const wasmFile = process.env.DAV_PARSE_WASM || davParseWasm.DEFAULT_WASM;
 const skipWasm = !fs.existsSync(wasmFile) && process.env.DAV_PARSE_WASM_REQUIRED !== '1' && 'dav-parse.wasm not built';
 const RANK = { none: 0, require: 1, prefetch: 2 };
+const RESHAPED_STAGE2 = 242; // of the 400 frozen service-limit cases, those the 40-character label target caps (noevia#3547)
 const modeOf = (d) => (d === 'none' ? 'none' : d.mode);
 // Guards a wrong test signature (options passed twice makes node:test take the second object as the body, so the
 // body never runs and the test reports ok): when the module is there, every guarded body must have run.
@@ -146,10 +151,20 @@ async function runFrozen(c) {
 
 test('frozen cases: the gate gives exactly what the live composition gave, and never forces more than the JS alone', { skip: skipWasm }, async () => {
   ran++;
-  const count = { total: 0, sameAsJs: 0, stricterThanJs: 0, forced: 0, fault: 0, asked: 0, rule: 0, decision: 0, restated: 0, errored: 0, errorSame: 0 };
+  const count = { total: 0, sameAsJs: 0, stricterThanJs: 0, forced: 0, fault: 0, asked: 0, rule: 0, decision: 0, restated: 0, errored: 0, errorSame: 0, reshaped: 0, reshapedWeaker: 0 };
   for (const { i, in: c, js, live } of FROZEN.cases) {
     const now = await runFrozen(c);
     const label = `case ${i}: ${JSON.stringify(c.message).slice(0, 120)}`;
+    // #3547: the request differs only where limits were given and the label target capped the options.
+    const reshaped = Boolean(c.limits) && now.q !== live.q;
+    if (reshaped) {
+      count.reshaped++;
+      assert.notEqual(live.q, null, label);
+      assert.notEqual(now.q, null, label);
+      assert.ok(now.o <= live.o && now.t >= live.t && now.o + now.t === live.o + live.t, `${label}: ${now.o}+${now.t} vs ${live.o}+${live.t}`);
+      // A tool left out of the request cannot be picked: the answer is the same or the more cautious `none`.
+      if (!isDeepStrictEqual(now.d, live.d)) { count.reshapedWeaker++; assert.equal(now.d, 'none', label); }
+    } else {
     // The decision, its source, the confidence reported, the question and options sent, how many.
     assert.deepEqual(now.d, live.d, label);
     assert.equal(now.s, live.s, label);
@@ -164,6 +179,7 @@ test('frozen cases: the gate gives exactly what the live composition gave, and n
     if (live.r === 'impl-stricter') { count.restated++; assert.equal(now.r, null, label); }
     else if (live.r === 'error') { count.errored++; if (now.r === 'error') count.errorSame++; else assert.equal(now.r, 'impl-fault', label); assert.equal(now.d, 'none', label); } // an exception of the JS: nothing is forced; the port path names it a fault
     else assert.equal(now.r, live.r, label);
+    }
     assert.notEqual(live.r, 'impl-mismatch', label);
     // Nothing is weaker than the JS alone: not more forced, the same tool, the same arguments when prefetched.
     assert.ok(RANK[modeOf(now.d)] <= RANK[modeOf(js.d)], label);
@@ -179,7 +195,7 @@ test('frozen cases: the gate gives exactly what the live composition gave, and n
     if (now.s === 'rule') count.rule++;
     if (now.s === 'decision') count.decision++;
   }
-  assert.deepEqual(count, { total: 4000, sameAsJs: 3978, stricterThanJs: 22, forced: 1700, fault: 101, asked: 1140, rule: 1590, decision: 110, restated: 10, errored: 56, errorSame: 37 });
+  assert.deepEqual(count, { total: 4000, sameAsJs: 3978, stricterThanJs: 22, forced: 1700, fault: 101, asked: 1140, rule: 1590, decision: 110, restated: 10, errored: 55, errorSame: 36, reshaped: 55, reshapedWeaker: 0 });
 });
 
 // The frozen JS alone, case by case: where the live composition (and so the gate) is stricter than it, it is only
@@ -254,6 +270,7 @@ test('a long adversarial message is linear (the JS strip was quadratic)', { skip
 test('#1740: service limits plus a hint, both wordings: the request sent is the one the JS gate sent, within the budget', { skip: skipWasm }, async () => {
   ran++;
   const sizes = { laya: new Set(), kev: new Set() };
+  let reshaped = 0;
   for (const [n, f] of FROZEN.stage2.entries()) {
     const tools = f.names.map((name) => ({ type: 'function', function: { name, description: `${name} reads synthetic data. `.repeat(f.rep), parameters: { properties: {} } } }));
     const requests = [];
@@ -264,36 +281,80 @@ test('#1740: service limits plus a hint, both wordings: the request sent is the 
     const out = await quietly(() => gate.evaluate('Please take care of the synthetic thing', tools, f.bias));
     const label = JSON.stringify({ n, wording: f.wording, names: f.names });
     assert.equal(requests.length, 1, label);
-    assert.equal(sha(JSON.stringify(requests[0])).slice(0, 16), f.q, label);
-    assert.equal(requests[0].options.length, f.n, label);
-    assert.deepEqual(out.decision, f.d, label);
     const req = requests[0];
+    if (sha(JSON.stringify(req)).slice(0, 16) === f.q) {
+      assert.equal(req.options.length, f.n, label);
+      assert.deepEqual(out.decision, f.d, label);
+    } else {
+      // #3547: capped so that each label has 40 characters (or the whole description when it is shorter): fewer tools than the
+      // JS sent, each with its label cut from its own description, and a tool left out cannot be picked.
+      reshaped++;
+      assert.ok(req.options.length <= f.n, label);
+      assert.equal(req.options.at(-1).id, 'none', label);
+      for (const o of req.options.slice(0, -1)) {
+        assert.ok(f.names.includes(o.id), label);
+        const description = `${o.id} reads synthetic data. `.repeat(f.rep);
+        assert.equal(o.label, description.slice(0, o.label.length), label);
+        // Whole or 40 characters, unless not even one tool could get 40: then the old 12-character floor, one shared length.
+        const target = o.label.length >= Math.min(40, description.length);
+        const floor = o.label.length >= Math.min(12, description.length);
+        assert.ok(target || floor, `${o.label.length} chars: ${label}`);
+      }
+      if (!isDeepStrictEqual(out.decision, f.d)) assert.equal(out.decision, 'none', label);
+    }
     assert.equal(req.question.startsWith(tg.questionFor(f.wording)), true, label);
     const chars = req.question.length + req.options.reduce((s, o) => s + o.id.length + o.label.length + 2, 0);
     assert.ok(chars <= SERVICE_LIMITS.maxChoiceChars, `${chars} chars: ${label}`);
     sizes[f.wording].add(req.options.map((o) => o.label.length).join());
   }
   assert.ok(sizes.laya.size > 20 && sizes.kev.size > 20, 'varied trimming in both wordings');
+  assert.equal(reshaped, RESHAPED_STAGE2, 'the cases the 40-character label target caps (#3547)');
 });
 
-test('#1740: the port given the gate\'s limits shapes exactly what the JS shaped, for both questions', { skip: skipWasm }, () => {
+test('#1740: the port given the gate\'s limits shapes what the JS shaped, for both questions, except where the 40-character label target caps it (#3547)', { skip: skipWasm }, () => {
   ran++;
   const tool = (name, d) => ({ type: 'function', function: { name, description: d, parameters: { properties: {} } } });
   const offered = new Map([tool('tavily_search', 'Search the web for current facts and news.'), tool('tavily_extract', 'Read the text of a web page from its URL.'),
     tool('diary_read_month', "Read the user's own diary entries for a month."), tool('nc_webdav_search_files', "Find the user's own stored files and documents.")].map((t) => [t.function.name, t]));
   const seen = {};
+  const unchanged = [];
+  const EXPECTED_3547 = {
+    'laya -': ['tavily_extract', 'tavily_search', 'diary_read_month', 'nc_webdav_search_files', 'none'],
+    'laya hint': ['tavily_search', 'diary_read_month', 'nc_webdav_search_files', 'none'],
+    'kev -': ['tavily_search', 'diary_read_month', 'nc_webdav_search_files', 'none'],
+    'kev hint': ['tavily_search', 'diary_read_month', 'none'],
+  };
   for (const wording of ['laya', 'kev']) {
     for (const hint of [null, 'The user framed this chat as a lookup.']) {
       const lim = tg.budgetLimits(SERVICE_LIMITS, tg.questionFor(wording));
       const port = davParseWasm.toolGateOptions(tg.offeredProjection(offered, () => true), null, hint, tg.limitsProjection(lim), tg.boxesProjection(tg.DEFAULT_BOXES));
       const got = { trimmed: port.trimmed, options: port.options.map((o) => ({ id: o.id, label: o.label })) };
-      assert.deepEqual(got, FROZEN.shapes[`${wording} ${hint ? 'hint' : '-'}`], `${wording} ${hint}`);
-      seen[`${wording} ${hint ? 'hint' : '-'}`] = Math.max(...got.options.slice(0, -1).map((o) => o.label.length));
+      const key = `${wording} ${hint ? 'hint' : '-'}`;
+      const was = FROZEN.shapes[key];
+      const label = `${wording} ${hint}`;
+      if (isDeepStrictEqual(got, was)) unchanged.push(key);
+      else {
+        // Capped: fewer tools than the JS kept (never another one), each label cut from its own description to 40 characters or whole.
+        assert.ok(got.options.length < was.options.length, label);
+        assert.equal(got.trimmed + got.options.length, was.trimmed + was.options.length, label);
+        assert.deepEqual(got.options.at(-1), was.options.at(-1), label);
+        for (const o of got.options.slice(0, -1)) {
+          assert.ok(was.options.some((w) => w.id === o.id), label);
+          const d = offered.get(o.id).function.description;
+          assert.equal(o.label, d.slice(0, o.label.length), label);
+          assert.ok(o.label.length >= Math.min(40, d.length), `${o.label.length} chars: ${label}`);
+        }
+      }
+      assert.deepEqual(got.options.map((o) => o.id), EXPECTED_3547[key], label);
+      seen[key] = Math.max(...got.options.slice(0, -1).map((o) => o.label.length));
     }
   }
-  // The longest label: 44 with Laya's question (main), 34 with Kev's (40 characters less over 4 tools).
+  // Only the standard question without a hint still fits four 40-character labels; the others keep the box-preferred tool(s) first,
+  // then one tool of each box (the url box last: the rules decide a URL before Stage 2) and leave the rest out.
+  assert.deepEqual(unchanged, ['laya -']);
+  // The longest label: 44 with Laya's question (main); with Kev's it is no longer cut to 34 (40 characters less over 4 tools) but whole.
   assert.equal(seen['laya -'], 44);
-  assert.equal(seen['kev -'], 34);
+  assert.equal(seen['kev -'], 47);
   assert.ok(seen['kev hint'] < seen['laya hint']);
 });
 

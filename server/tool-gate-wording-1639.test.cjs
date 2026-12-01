@@ -9,7 +9,9 @@ let ran = 0;
 // that question's extra characters. The Rust port shapes the options (TOOL_GATE_IMPL, retired in #1071),
 // and counts the question as 79 characters (noevia-rs crates/tool-gate QUESTION.len()); the gate gives it the
 // lowered limits for the longer question (tests/server/tool-gate-differential runs both wordings against the
-// frozen JS shaping).
+// frozen JS shaping). Since #3547 the options are capped so that each label has 40 characters: the compact
+// question's 320-character budget fits three tools (not four cut to 34 characters), the box-preferred tools
+// first, then one tool of each box before a second of any.
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const tg = require('./tool-gate.cjs');
@@ -25,11 +27,11 @@ const DEFAULT_OPTIONS = [
   { id: 'none', label: 'No tool: answer directly' },
 ];
 const COMPACT_QUESTION = 'Without tools the assistant knows no current news and nothing the user wrote or saved. Which tool does it need, if any?';
+// #3547: three tools with whole labels (the url box's tool, which the rules decide before Stage 2, is the one left out).
 const COMPACT_OPTIONS = [
-  { id: 'tavily_extract', label: 'Read the text of a web page from i' },
-  { id: 'tavily_search', label: 'Search the web for current facts a' },
-  { id: 'diary_read_month', label: "Read the user's own diary entries " },
-  { id: 'nc_webdav_search_files', label: "Find the user's own stored files a" },
+  { id: 'tavily_search', label: 'Search the web for current facts and news.' },
+  { id: 'diary_read_month', label: "Read the user's own diary entries for a month." },
+  { id: 'nc_webdav_search_files', label: "Find the user's own stored files and documents." },
   { id: 'none', label: 'No tool: answer directly' },
 ];
 const tool = (name, description) => ({ type: 'function', function: { name, description, parameters: { type: 'object', properties: {} } } });
@@ -39,20 +41,18 @@ const TOOLS = [
   tool('diary_read_month', "Read the user's own diary entries for a month."),
   tool('nc_webdav_search_files', "Find the user's own stored files and documents."),
 ];
-// What the former JS shaping (shapeOptions, frozen in tests/fixtures/tool-gate-js.v1.json) gave for a frame hint:
-// the default wording with the question's real length as the budget, the compact wording with 79 + hint in a choice budget lowered by 40.
+// What the port gives for a frame hint (the former JS shaping, frozen in tests/fixtures/tool-gate-js.v1.json, gave four
+// tools cut to 34 and 24 characters): the default wording with the question's real length as the budget, the compact
+// wording with 79 + hint in a choice budget lowered by 40, both capped to 40-character labels (#3547).
 const DEFAULT_HINT_OPTIONS = [
-  { id: 'tavily_search', label: 'Search the web for current facts a' },
-  { id: 'tavily_extract', label: 'Read the text of a web page from i' },
-  { id: 'diary_read_month', label: "Read the user's own diary entries " },
-  { id: 'nc_webdav_search_files', label: "Find the user's own stored files a" },
+  { id: 'tavily_search', label: 'Search the web for current facts and news.' },
+  { id: 'diary_read_month', label: "Read the user's own diary entries for a month." },
+  { id: 'nc_webdav_search_files', label: "Find the user's own stored files and documents." },
   { id: 'none', label: 'No tool: answer directly' },
 ];
 const COMPACT_HINT_OPTIONS = [
-  { id: 'tavily_search', label: 'Search the web for curre' },
-  { id: 'tavily_extract', label: 'Read the text of a web p' },
-  { id: 'diary_read_month', label: "Read the user's own diar" },
-  { id: 'nc_webdav_search_files', label: "Find the user's own stor" },
+  { id: 'tavily_search', label: 'Search the web for current facts and news.' },
+  { id: 'diary_read_month', label: "Read the user's own diary entries for a month." },
   { id: 'none', label: 'No tool: answer directly' },
 ];
 
@@ -87,7 +87,7 @@ test('an unknown, empty or throwing wording falls back to the default request', 
   }
 });
 
-test('the compact wording gets the compact question and the lowered budget: labels cut to 34 for this tool set', { skip: skipWasm }, async () => {
+test('the compact wording gets the compact question and the lowered budget: three whole labels for this tool set (#3547)', { skip: skipWasm }, async () => {
   ran++;
   for (const wording of ['compact', () => 'compact']) {
     const req = await sent(wording);
