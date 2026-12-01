@@ -12,10 +12,10 @@ const fs = require('node:fs');
 const KEY = 'inference:memory-budget';
 const DEFAULT_BUDGET_GIB = 16;
 const MIN_BUDGET_GIB = 2;
-// Left to the OS and the other services when the host's RAM bounds the setting.
+// Kept for callers that import it; the host's RAM no longer bounds the setting (owner 2026-12-01).
 const HOST_HEADROOM_GIB = 4;
-// Upper bound used only when /proc/meminfo cannot be read.
-const FALLBACK_MAX_GIB = 1024;
+// The upper bound: a sanity limit only, not the host's RAM (the models may run on another machine).
+const MAX_BUDGET_GIB = 1000000;
 // Prompt-cache (--cache-ram, MiB) limits for every preset write path.
 const CACHE_RAM_CAP_DEFAULT_MIB = 1024;
 const CACHE_RAM_HARD_MAX_DEFAULT_MIB = 2048;
@@ -69,8 +69,7 @@ function createInferenceBudget({ store, env = process.env, readMeminfo, audit = 
   savedGib(' at startup');
   function range() {
     const host = hostRamGib(readMeminfo);
-    const maxGib = host ? Math.max(MIN_BUDGET_GIB, Math.floor(host - HOST_HEADROOM_GIB)) : FALLBACK_MAX_GIB;
-    return { minGib: MIN_BUDGET_GIB, maxGib, hostRamGib: host };
+    return { minGib: MIN_BUDGET_GIB, maxGib: MAX_BUDGET_GIB, hostRamGib: host };
   }
   const defaultGib = () => positive(env.INFERENCE_MEMORY_BUDGET_GIB, DEFAULT_BUDGET_GIB);
   function get() {
