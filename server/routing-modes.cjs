@@ -272,21 +272,24 @@ function fairShares(needs, budget) {
 
 /**
  * What the router role is asked about, as up to `maxChunks` strings of at most `chunkChars` each.
- * Covers, in this order: the message, the recent history (most recent first), the context (system
- * prompt, RAG, memory) and the attachment names. When everything does not fit, each section gets a
- * fair share (an empty or short section gives its unused room to the others), so neither history
- * nor attachments is ever dropped for a long message. What does not fit is still covered by the
- * deterministic pre-rules, which the caller runs over the whole text first. `complete` is false when
- * anything was dropped or cut: the sensitivity check then may not clear the turn for cloud (#1640).
+ * Covers, in this order: the message, the recent history (most recent first), the attached-file text,
+ * the context (the app's own system prompt) and the attachment names. USER content (the message, the
+ * history, `files` and the attachment names) gets the room first, by fair shares (an empty or short
+ * section gives its unused room to the others), so neither history nor attachments is ever dropped for
+ * a long message. The app's own system text takes what is left and is never a reason for
+ * `complete: false` (#3547): it is app-authored, holds no user data, and filled the whole chunk on
+ * every turn. What does not fit is still covered by the deterministic pre-rules, which the caller runs
+ * over the whole text first. `complete` is false when any USER content was dropped or cut: the
+ * sensitivity check then may not clear the turn for cloud (#1640).
  * @returns {{ chunks: string[], complete: boolean }}
  */
-function routerInput({ message, system, history, attachments }, { chunkChars = ROUTER_CHUNK_CHARS, maxChunks = ROUTER_MAX_CHUNKS } = {}) {
+function routerInput({ message, system, files, history, attachments }, { chunkChars = ROUTER_CHUNK_CHARS, maxChunks = ROUTER_MAX_CHUNKS } = {}) {
   const size = Math.max(200, Math.min(ROUTER_CHUNK_CHARS * 4, Math.floor(Number(chunkChars) || ROUTER_CHUNK_CHARS)));
   const count = Math.max(1, Math.min(MAX_CHUNKS_CAP, Math.floor(Number(maxChunks) || ROUTER_MAX_CHUNKS)));
-  // #1640 review: whether the router saw ALL of what a cloud route would send. Every section below is
-  // sent: the message, every history entry (chat.cjs sends all of mappedHistory), the context (the
-  // system prompt without the linked-chat brains, plus a free chat's attached-file text) and the
-  // attachment names (named in notes to an external provider). Any of it dropped or cut: not complete.
+  // #1640 review: whether the router saw ALL of what a cloud route would send of the USER's content. Every
+  // user section below is sent: the message, every history entry (chat.cjs sends all of mappedHistory),
+  // a free chat's attached-file text and the attachment names (named in notes to an external provider).
+  // Any of it dropped or cut: not complete. The app's own system text is not user data (#3547).
   let complete = true;
   const entries = (Array.isArray(history) ? history : []).filter(Boolean);
   if (entries.length > 40) complete = false;
@@ -298,18 +301,25 @@ function routerInput({ message, system, history, attachments }, { chunkChars = R
     return `${h.role}: ${text.slice(0, size * count)}`;
   }).filter((t) => t.length > 2).join('\n');
   const names = (Array.isArray(attachments) ? attachments : []).filter((n) => typeof n === 'string' && n).join(', ');
+  // [label, text, is user content], in output order.
   const sections = [
-    ['Message', String(message || '')],
-    ['Recent history (most recent first)', hist],
-    ['Context', String(system || '')],
-    ['Attachments', names],
+    ['Message', String(message || ''), true],
+    ['Recent history (most recent first)', hist, true],
+    ['Attached files', String(files || ''), true],
+    ['Context', String(system || ''), false],
+    ['Attachments', names, true],
   ].filter(([, text]) => text.trim());
   if (!sections.length) return { chunks: [], complete };
   const SEP = '\n\n';
   // Labels, the separators between sections and a little slack are paid for before the shares.
   const overhead = sections.reduce((n, [label]) => n + label.length + 2, 0) + SEP.length * (sections.length - 1);
-  const shares = fairShares(sections.map(([, text]) => text.length), size * count - overhead);
-  if (sections.some(([, text], i) => shares[i] < text.length)) complete = false;
+  const budget = size * count - overhead;
+  const needs = sections.map(([, text]) => text.length);
+  // User sections first; the app's own text only gets what they leave.
+  const shares = fairShares(needs.map((n, i) => (sections[i][2] ? n : 0)), budget);
+  const left = budget - shares.reduce((a, b) => a + b, 0);
+  sections.forEach(([, , user], i) => { if (!user) shares[i] = Math.max(0, Math.min(needs[i], left)); });
+  if (sections.some(([, , user], i) => user && shares[i] < needs[i])) complete = false;
   const whole = sections.map(([label, text], i) => `${label}:\n${text.slice(0, shares[i])}`).join(SEP);
   const chunks = [];
   for (let at = 0; at < whole.length && chunks.length < count; at += size) chunks.push(whole.slice(at, at + size));

@@ -207,7 +207,7 @@ test('sensitivity fails closed: error, timeout, unavailable, low confidence, out
 
 // ── Route resolution ─────────────────────────────────────────────────────────
 test('resolveRoute: each mode, force-local, hard bans, remembered and the answers to the card', async () => {
-  const clear = async () => ({ flagged: false });
+  const clear = async () => ({ flagged: false, flag: null });
   const flagged = async () => ({ flagged: true, flag: 'router' });
   const never = async () => { throw Error('must not ask'); };
   assert.deepEqual(await rm.resolveRoute({ mode: 'local', hasCloud: true, ask: never }), { route: 'local', reason: 'mode' });
@@ -952,7 +952,7 @@ test('#1640 review: routerInput reports complete only when nothing that is sent 
   assert.deepEqual(rm.routerChunks({ message: 'hi' }), rm.routerInput({ message: 'hi' }).chunks, 'routerChunks is routerInput\'s chunks');
   const cut = (input, label) => assert.equal(rm.routerInput(input).complete, false, label);
   cut({ message: padding(1200) }, 'a long message');
-  cut({ message: 'hi', system: padding(1200) }, 'long context');
+  cut({ message: 'hi', files: padding(1200) }, 'long attached-file text');
   cut({ message: 'hi', history: [{ role: 'user', content: padding(1200) }] }, 'a long history entry');
   cut({ message: 'hi', history: Array.from({ length: 41 }, () => ({ role: 'user', content: 'x' })) }, 'more than 40 history entries');
   cut({ message: 'hi', attachments: Array.from({ length: 80 }, (_, i) => `file-${i}-synthetic-name.md`) }, 'many attachment names');
@@ -963,6 +963,50 @@ test('#1640 review: routerInput reports complete only when nothing that is sent 
   assert.ok(applied.chunks.join('').includes(PRIVATE_MARKER));
   // Empty input: nothing to ask (the check fails closed on it as no-input).
   assert.deepEqual(rm.routerInput({}), { chunks: [], complete: true });
+});
+
+test('#3547: the app\'s own system text never makes the router input partial; user content over the chunk still does', () => {
+  // The app's own system prompt alone fills the chunk (production: every turn logged cause "partial").
+  const bigSystem = padding(5000);
+  const sysOnly = rm.routerInput({ message: 'hi', system: bigSystem, history: [{ role: 'user', content: 'earlier' }], attachments: ['a.md'] });
+  assert.equal(sysOnly.complete, true, 'system-prompt-only overflow is complete');
+  assert.equal(sysOnly.chunks.join('').length <= rm.ROUTER_CHUNK_CHARS, true, 'still bounded to the chunk');
+  assert.equal(rm.routerInput({ message: 'hi', system: padding(1200) }).complete, true);
+  // The user's content comes first: a 900-character message plus a huge system prompt keeps the whole message.
+  const message = `Synthetic start. ${padding(880)}END-OF-MESSAGE`;
+  const long = rm.routerInput({ message, system: bigSystem });
+  assert.equal(long.complete, true);
+  assert.ok(long.chunks.join('').includes('END-OF-MESSAGE'), 'the app text did not displace user text');
+  // The app's text only takes what user content leaves: with room, it is in the chunk.
+  assert.ok(rm.routerInput({ message: 'hi', system: 'APP-CONTEXT-MARK' }).chunks.join('').includes('APP-CONTEXT-MARK'));
+  // User content over the chunk is still partial, with or without a system prompt (the #1640 rule).
+  for (const system of ['', bigSystem]) {
+    assert.equal(rm.routerInput({ message: padding(1200), system }).complete, false, 'long message');
+    assert.equal(rm.routerInput({ message: 'hi', files: padding(1200), system }).complete, false, 'long attached-file text');
+    assert.equal(rm.routerInput({ message: 'hi', history: [{ role: 'user', content: padding(1200) }], system }).complete, false, 'long history entry');
+    assert.equal(rm.routerInput({ message: 'hi', history: Array.from({ length: 41 }, () => ({ role: 'user', content: 'x' })), system }).complete, false, '41 history entries');
+    assert.equal(rm.routerInput({ message: 'hi', attachments: Array.from({ length: 80 }, (_, i) => `file-${i}-synthetic-name.md`), system }).complete, false, 'many attachment names');
+  }
+  // Attached-file text that fits is read and complete.
+  const withFiles = rm.routerInput({ message: 'hi', files: 'FILE-TEXT-MARK', system: bigSystem });
+  assert.equal(withFiles.complete, true);
+  assert.ok(withFiles.chunks.join('').includes('FILE-TEXT-MARK'));
+});
+
+test('#3547: a system-prompt-only overflow reaches the not-qualified cause, user overflow stays partial', async () => {
+  let asked = 0;
+  const decide = async () => { asked += 1; return { selected: 'not_sensitive', scores: { sensitive: 0.1, not_sensitive: 0.9 }, confidence: 0.9 }; };
+  // The production setup: no qualified model (QUALIFIED.sensitivity is empty).
+  const logs = [];
+  const check = rm.createSensitivity({ decide, qualified: [], log: (e) => logs.push(e) });
+  assert.deepEqual(await check(rm.routerInput({ message: 'Reply ok.', system: padding(5000) })), { flagged: true, flag: 'unavailable', cause: 'not-qualified' });
+  assert.deepEqual(await check(rm.routerInput({ message: padding(1200), system: padding(5000) })), { flagged: true, flag: 'unavailable', cause: 'partial' });
+  assert.deepEqual(logs.map((e) => e.cause), ['not-qualified', 'partial']);
+  assert.equal(asked, 0);
+  // With a qualified model, a complete input (system overflow only) is asked and can clear the turn.
+  const clear = qualifiedSensitivity({ decide });
+  assert.deepEqual(await clear(rm.routerInput({ message: 'Reply ok.', system: padding(5000) })), { flagged: false, flag: null });
+  assert.equal(asked, 1);
 });
 
 test('#1640 review: createSensitivity does not ask about a partial input, and a plain array keeps its meaning', async () => {
