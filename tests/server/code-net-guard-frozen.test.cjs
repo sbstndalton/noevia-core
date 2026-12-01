@@ -34,11 +34,11 @@ const wasmFile = process.env.DAV_PARSE_WASM || davParseWasm.DEFAULT_WASM;
 const skipWasm = !fs.existsSync(wasmFile) && process.env.DAV_PARSE_WASM_REQUIRED !== '1' && 'dav-parse.wasm not built';
 
 const PINS = {
-  frozen: 'eb4788d7e79fdee76d4b3e0296958f8d43d06bd5e967d08269ccc49b1f954bb0',
+  frozen: '46e9517360261d587dd4fd68b6ee5b6f5461619430d7fcb60dd6742c99919ec6',
   fixture: '430f13c7cef59e4b473f94af6296bf65a317f10ab7fc5d2285f2e07981225e39',
   oracle: '6235e2ceaffd571f78f1cfaadc7b5d70e01e5edad60819b36e645b2dcda202a6',
-  wasm: '2305d64d1a75a57b3c52eda673b384c819718aae540c570837b4aeb4ef5e5cb9',
-  noeviaRs: '6e4730c65cc956de7aabf05c3ef87c99a3d3f38e',
+  wasm: '37e4685ab0ed22cdfbfff0aaa1b24fb3046559ff396121a927282b5c6f019a5f',
+  noeviaRs: 'b92b9b26fdf7ddf018ad33b6316d23f2a8b2b786',
   coreCommit: 'b2582357c93cad605524a276090114082de1b2e1',
 };
 const COUNTS = {
