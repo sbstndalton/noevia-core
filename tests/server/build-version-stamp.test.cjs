@@ -5,11 +5,11 @@ const { spawnSync } = require('node:child_process');
 const root = path.join(__dirname, '../..');
 
 // This is what the Docker build actually does: compose.yaml passes
-// COWORK_VERSION as a build arg, and apps/web/Dockerfile exports it as
+// COWORK_VERSION as a build arg, and build/web.Dockerfile exports it as
 // STAMP_VERSION before `npm run build` runs. If that chain ever breaks, the
 // release SHA never reaches version.json/__NOEVIA_BUILD__, package.json's
 // static version gets stamped every time, and the stale-shell guard
-// (src/stale-shell-guard.ts) and favicon cache-busting go silently inert in
+// (src/shared/stale-shell-guard.ts) and favicon cache-busting go silently inert in
 // production (issue #311 regressed). This builds through the real
 // scripts/build.cjs entry point with STAMP_VERSION set, the same as the
 // Docker build, and asserts the release identifier actually made it through.
@@ -38,16 +38,17 @@ test('a release SHA passed as STAMP_VERSION reaches dist/version.json, the stamp
     assert.deepEqual(ready, { status: 200, body: { ready: true, version: sha } });
 
     const html = fs.readFileSync(path.join(outDir, 'index.html'), 'utf8');
-    assert.match(html, new RegExp(`href="/icon\\.svg\\?v=${sha}"`));
+    // The v2 page's own favicon is a hashed file under /v2-assets/ (it changes name on its own); the shared icons outside it carry the stamp.
+    assert.match(html, new RegExp(`href="/apple-touch-icon\\.png\\?v=${sha}"`));
 
     const manifest = fs.readFileSync(path.join(outDir, 'manifest.webmanifest'), 'utf8');
     assert.match(manifest, new RegExp(`\\?v=${sha}"`));
 
     // __NOEVIA_BUILD__ is inlined by esbuild/rollup as a bare string literal
-    // wherever it's referenced (src/stale-shell-guard.ts), so it shows up
-    // verbatim in whichever chunk that module landed in.
-    const chunkFiles = fs.readdirSync(path.join(outDir, 'assets')).filter((f) => f.endsWith('.js'));
-    const hasSha = chunkFiles.some((f) => fs.readFileSync(path.join(outDir, 'assets', f), 'utf8').includes(`"${sha}"`));
+    // wherever it's referenced (src/shared/stale-shell-guard.ts), so it shows up
+    // verbatim in whichever chunk that module landed in (v2 builds into /v2-assets/).
+    const chunkFiles = fs.readdirSync(path.join(outDir, 'v2-assets')).filter((f) => f.endsWith('.js'));
+    const hasSha = chunkFiles.some((f) => fs.readFileSync(path.join(outDir, 'v2-assets', f), 'utf8').includes(`"${sha}"`));
     assert.ok(hasSha, `expected "${sha}" baked into one of: ${chunkFiles.join(', ')}`);
   } finally {
     fs.rmSync(runtimeDir, { recursive: true, force: true });

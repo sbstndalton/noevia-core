@@ -3,7 +3,7 @@
 // reasons and test messages) is worded from the catalogue by a stable id, and the chat's own lines
 // (the Effort line, route names) follow the interface language. Loads the real catalogues and the
 // small pure modules from source, like locale-615-626-628.test.cjs. Everything read from disk is
-// under apps/web, since the Docker image holds nothing else; the server files are read as text to
+// under the web client's src/ (src/shared and src/v2), since the Docker image holds nothing else; the server files are read as text to
 // prove every id they send has a catalogue key, so a new id cannot ship untranslated.
 const test = require('node:test'), assert = require('node:assert/strict');
 const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm'), ts = require('typescript');
@@ -21,15 +21,15 @@ function load(file) {
   return exports_;
 }
 
-const core = load('i18n/core');
+const core = load('shared/i18n/core');
 const FILES = { 'de-DE': 'DE_DE', 'es-ES': 'ES_ES', 'fr-FR': 'FR_FR', 'it-IT': 'IT_IT', 'nb-NO': 'NB_NO', 'nl-NL': 'NL_NL', 'pt-BR': 'PT_BR', 'sv-SE': 'SV_SE' };
-load('i18n/settings/index');
+load('shared/i18n/settings/index');
 for (const [locale, name] of Object.entries(FILES)) {
-  core.registerCatalogue(locale, load(`i18n/${locale}`)[name]);
-  core.registerSegment('settings', locale, load(`i18n/settings/${locale}`)[`${name}_SETTINGS`]);
+  core.registerCatalogue(locale, load(`shared/i18n/${locale}`)[name]);
+  core.registerSegment('settings', locale, load(`shared/i18n/settings/${locale}`)[`${name}_SETTINGS`]);
 }
 const tFor = (locale) => Object.assign((key, params) => core.translate(locale, key, params), { locale, plural: (key, count, params) => core.translatePlural(locale, key, count, params) });
-const { effortLineText, statusLineText, routeRoleName, senderLabelText } = load('chat-labels');
+const { effortLineText, statusLineText, routeRoleName, senderLabelText } = load('shared/chat-labels');
 const read = (rel) => fs.readFileSync(path.join(__dirname, '../..', rel), 'utf8');
 const has = (locale, key) => { const text = core.translate(locale, key); return !!text && text !== key; };
 
@@ -136,14 +136,9 @@ test('decision-service reasons, test messages and refusals have a key in every l
 });
 
 test('the tool approval card, Code task cards and the sidebar note are catalogue text, not literals', () => {
-  const tools = read('src/components/ToolCalls.tsx');
-  for (const literal of ['Approval required for', 'This changes data in your account', 'Could not send the decision']) assert.ok(!tools.includes(literal), `ToolCalls.tsx still holds "${literal}"`);
-  assert.doesNotMatch(tools, /\n\s+(?:Allow once|Decline|Allow for this chat)\n/, 'the three buttons are catalogue text');
-  const code = read('src/components/code/CodePanel.tsx');
-  for (const literal of ['Last reported plan', 'Reported plan', 'Assistant output', 'Showing the first 32 KiB', 'Not reviewed by the Planner', 'The Planner suggests accepting', 'Accept change', 'You accepted this change', 'Nobody answered in time', 'Network: nothing was requested', 'Not reported by this harness', 'tool calls ·'])
-    assert.ok(!code.includes(literal), `CodePanel.tsx still holds "${literal}"`);
-  assert.ok(!read('src/components/code/useActiveCodeTasks.ts').includes('setError(cause'), 'the hook no longer stores an English message');
-  assert.ok(!read('src/components/Sidebar.tsx').includes('{codeTasks.error}'), 'the sidebar words its own note');
+  // The classic ToolCalls, CodePanel and Sidebar components are gone (v2 words these screens from its own catalogue, which noevia-web's
+  // tests/client/v2-i18n.test.cjs holds to the same rule); the shared active-tasks module must still not store an English message.
+  assert.ok(!read('src/shared/code/active-tasks.ts').includes('setError(cause'), 'the hook no longer stores an English message');
   assert.equal(core.translate('de-DE', 'code.sidebar.statusUnavailable'), 'Aufgabenstatus nicht verfügbar');
   assert.equal(core.translate('fr-FR', 'chat.approval.ask'), 'Autoriser l’exécution de {name} ? Cela modifie des données de votre compte.');
   assert.equal(core.translate('de-DE', 'chat.approval.ask'), '{name} ausführen lassen? Das ändert Daten in deinem Konto.');

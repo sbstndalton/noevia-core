@@ -2,12 +2,9 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const vm = require('node:vm');
-const ts = require('typescript');
-const exportsObject = {};
-vm.runInNewContext(ts.transpileModule(fs.readFileSync(path.join(__dirname, '../../src/source-status.ts'), 'utf8'), {
-  compilerOptions: { module: ts.ModuleKind.CommonJS },
-}).outputText, { exports: exportsObject });
+// The shared module both web screens use (noevia-web src/shared/source-status.ts; the classic src/source-status.ts was removed with the classic UI).
+const { loadWebModule } = require('./web-src.cjs');
+const exportsObject = loadWebModule('shared/source-status.ts');
 const { sourceStatus, sourceRefreshIssues, sourceRefreshEntries, skippedSignature, resolveSkippedToast, isUnreadableSource } = exportsObject;
 test('source rows distinguish partial, new failure and stale text', () => {
   assert.match(sourceStatus({ document: { state: 'partial', pages: 2, pageStatus: [{number: 2, status:'ocr-needed'}] } }), /Partially extracted.*check pages 2/);
@@ -91,21 +88,14 @@ test('isUnreadableSource mirrors the server predicate (#586)', () => {
   assert.equal(isUnreadableSource(cases[0]), true);
 });
 
-test('Sources lists unreadable originals apart from Text and leaves them out of the count (#586)', () => {
-  const src = fs.readFileSync(path.join(__dirname, '../../src/components/ProjectView.tsx'), 'utf8');
-  assert.match(src, /const readableFiles = project\.files\.filter\(\(f\) => !isUnreadableSource\(f\)\)/);
-  // #1879: the header count comes from sourceCounts() (readable files plus earlier image uploads); the
-  // older inline form is accepted so this test passes on either side of the web change.
-  assert.match(src, /const sourceCount = (readableFiles\.length|sourceCounts\(project\)\.counted)/);
-  assert.match(src, /readableFiles\.filter\(f => fileGroup\(f\) === group\)/);
-  assert.match(src, /unreadableFiles\.map\(renderFile\)/);
-});
-
-test('Sources notice and disclosure summaries use the caption token, not the 16px default (#588)', () => {
-  const css = fs.readFileSync(path.join(__dirname, '../../src/styles/noevia.css'), 'utf8');
-  const rule = /\.project-sources summary,[^{]*\.instruction-skills p[^{]*\{([^}]*)\}/.exec(css);
-  assert.ok(rule, 'rule present');
-  assert.match(rule[1], /font-size:\s*var\(--text-caption\)/);
+test('Sources lists unreadable originals apart from the readable ones and leaves them out of the count (#586)', () => {
+  const view = fs.readFileSync(path.join(__dirname, '../../src/v2/surfaces/ProjectFiles.tsx'), 'utf8');
+  assert.match(view, /const normal = rows\.filter\(\(r\) => !r\.unreadable\)/);
+  assert.match(view, /const kept = rows\.filter\(\(r\) => r\.unreadable\)/);
+  const model = fs.readFileSync(path.join(__dirname, '../../src/v2/lib/projects-model.ts'), 'utf8');
+  assert.match(model, /unreadable: isUnreadableSource\(f\)/);
+  // #1879: the header count comes from sourceCounts() (readable files plus earlier image uploads).
+  assert.match(model, /return \{ rows, readable: counts\.counted, unreadable: counts\.notReadable \}/);
 });
 
 test('a not-readable reason is worded by the catalogue from its id, and old files still translate (#607)', () => {

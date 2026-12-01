@@ -7,7 +7,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const ts = require('typescript');
 
-const dir = path.join(__dirname, '../../src/i18n');
+const dir = path.join(__dirname, '../../src/shared/i18n');
 const cache = {};
 function load(name) {
   if (cache[name]) return cache[name];
@@ -85,11 +85,4 @@ test('#652 the file-sharing "not configured" reason is a catalogue string in eve
   }
   // The informal address in German, and "Réglages" style wording in French, follow their locale guards.
   assert.doesNotMatch(catalogue('de-DE')['sharing.reason.notConfigured'], /\bSie\b|\bIhr/);
-});
-
-test('#652 the sharing panel translates the server reason id and keeps the English sentence as the fallback', () => {
-  const src = fs.readFileSync(path.join(__dirname, '../../src/components/DiarySharing.tsx'), 'utf8');
-  assert.match(src, /'not-configured':\s*'sharing\.reason\.notConfigured'/);
-  assert.match(src, /sharingReason\(value,\s*t\)/);
-  assert.doesNotMatch(src, /\{value\.reason\}/, 'the raw English reason must not be rendered directly');
 });

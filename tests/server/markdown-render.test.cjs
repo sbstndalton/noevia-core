@@ -1,4 +1,4 @@
-// #388/#389/#390: MarkdownPreview (apps/web/src/components/DiaryModal.tsx), loaded through Vite's
+// #388/#389/#390: MarkdownPreview (src/shared/markdown-preview.tsx; it was in the classic components/DiaryModal.tsx), loaded through Vite's
 // SSR pipeline (same technique as message-actions-render.test.cjs and customise-i18n-render.test.cjs)
 // so JSX and the import graph resolve exactly as in the app, then rendered to static markup.
 const test = require('node:test');
@@ -29,7 +29,7 @@ async function withSsr(run) {
 async function renderMarkdown(server, text, props = {}) {
   const React = require('react');
   const { renderToStaticMarkup } = require('react-dom/server');
-  const { MarkdownPreview } = await server.ssrLoadModule('/src/components/DiaryModal.tsx');
+  const { MarkdownPreview } = await server.ssrLoadModule('/src/shared/markdown-preview.tsx');
   return renderToStaticMarkup(React.createElement(MarkdownPreview, { text, ...props }));
 }
 
@@ -194,11 +194,11 @@ test('#431: a list correctly hands control back to the rest of the renderer — 
 
 test('#431: the Copy action still copies raw Markdown, not the rendered list HTML (#356)', () => {
   const fs = require('node:fs');
-  const src = fs.readFileSync(path.resolve(__dirname, '../../src/components/ChatView.tsx'), 'utf8');
-  // The copy handler must read the message's own raw `content` (the Markdown source this renderer
-  // consumes), never anything read back off the rendered DOM — the same guarantee #356 already
-  // established, now re-checked so #431's rewrite of the list branches did not disturb it.
-  assert.match(src, /navigator\.clipboard\?\.writeText\(content\)/, 'Copy must still hand the raw message content to the clipboard, never the rendered list HTML');
+  const src = fs.readFileSync(path.resolve(__dirname, '../../src/v2/surfaces/Chat.tsx'), 'utf8');
+  // The v2 reply's copy button is handed the message's own raw `content` (the Markdown source this renderer consumes), never anything
+  // read back off the rendered DOM, and it writes exactly that text to the clipboard.
+  assert.match(src, /\{m\.content && <CopyButton text=\{m\.content\} \/>\}/, 'Copy must hand the raw message content to the clipboard button, never the rendered list HTML');
+  assert.match(src, /navigator\.clipboard\?\.writeText\(text\)/);
 });
 
 // #835: the Diary sidecar (#803/#830) escapes structure-looking lines inside saved prose. The

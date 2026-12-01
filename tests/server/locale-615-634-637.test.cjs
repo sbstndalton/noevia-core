@@ -2,7 +2,7 @@
 // #615 (round 9: the coding harness and the unavailable reasons), #634 (the Stopped placeholder is
 // language-neutral), #635 (preferences are an external store), #636 (byte sizes in the locale's units)
 // and #637 (the Diary in the phone-layout preview). Loads the real catalogues and the small pure modules
-// from source, like locale-615-626-628.test.cjs. Everything read from disk is under apps/web.
+// from source, like locale-615-626-628.test.cjs. Everything read from disk is under the web client's src/ (src/shared and src/v2).
 const test = require('node:test'), assert = require('node:assert/strict');
 const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm'), ts = require('typescript');
 
@@ -20,16 +20,16 @@ function load(file) {
 }
 const read = (rel) => fs.readFileSync(path.join(__dirname, '../..', rel), 'utf8');
 
-const core = load('i18n/core');
+const core = load('shared/i18n/core');
 const FILES = { 'de-DE': 'DE_DE', 'es-ES': 'ES_ES', 'fr-FR': 'FR_FR', 'it-IT': 'IT_IT', 'nb-NO': 'NB_NO', 'nl-NL': 'NL_NL', 'pt-BR': 'PT_BR', 'sv-SE': 'SV_SE' };
-for (const [locale, name] of Object.entries(FILES)) core.registerCatalogue(locale, load(`i18n/${locale}`)[name]);
-const EN = load('i18n/en-GB').EN_GB;
+for (const [locale, name] of Object.entries(FILES)) core.registerCatalogue(locale, load(`shared/i18n/${locale}`)[name]);
+const EN = load('shared/i18n/en-GB').EN_GB;
 const LOCALES = ['en-GB', ...Object.keys(FILES)];
 const tFor = (locale) => Object.assign((key, params) => core.translate(locale, key, params), { locale });
 const plain = (s) => s.replace(/[  ]/g, ' ');
 
 // ── #615: the coding harness and the reasons, worded by code ────────────────────────────────────────
-const { toolboxCopy, isInAppBox, toolReasonText, toolDescriptionText, TOOL_REASON_CODES, CODE_TOOL_NAMES, TOOLBOX_LABEL_IDS, TOOLBOX_DESCRIPTION_IDS } = load('toolbox-copy');
+const { toolboxCopy, isInAppBox, toolReasonText, toolDescriptionText, TOOL_REASON_CODES, CODE_TOOL_NAMES, TOOLBOX_LABEL_IDS, TOOLBOX_DESCRIPTION_IDS } = load('shared/toolbox-copy');
 
 test('#615 the coding harness box is an in-app box, worded by id, even from a server that omits the flag', () => {
   assert.ok(TOOLBOX_LABEL_IDS.includes('code') && TOOLBOX_DESCRIPTION_IDS.includes('code'));
@@ -47,7 +47,9 @@ test('#615 every reason the server sends has a code, and every code a catalogue 
   const { REASONS } = require('../../server/toolboxes-permitted.cjs');
   assert.deepEqual(Object.keys(REASONS).sort(), [...TOOL_REASON_CODES].sort(), 'the client knows exactly the codes the server sends');
   for (const code of TOOL_REASON_CODES) {
-    assert.equal(EN[`tools.reason.${code}`], REASONS[code], `English catalogue text matches the server fallback for ${code}`);
+    // The web client dropped the old "Cowork" name from its English words (noevia-web cf3c005c, #2600); the server's fallback sentence may still
+    // carry it until the server and the Rust front say "Task" too, so compare with the old name mapped. Anything else must match exactly.
+    assert.equal(EN[`tools.reason.${code}`], REASONS[code].replace(/\ba Cowork task\b/g, 'a task').replace(/\bCowork\b/g, 'Task'), `English catalogue text matches the server fallback for ${code}`);
     for (const locale of Object.keys(FILES)) assert.notEqual(core.translate(locale, `tools.reason.${code}`), EN[`tools.reason.${code}`], `${locale} ${code}`);
   }
   for (const name of CODE_TOOL_NAMES) for (const locale of Object.keys(FILES)) assert.ok(core.translate(locale, `toolbox.tool.${name}`) && core.translate(locale, `toolbox.tool.${name}`) !== `toolbox.tool.${name}`, `${locale} ${name}`);
@@ -64,15 +66,13 @@ test('#615 a reason is worded from its code; an unknown code or none keeps the s
   assert.equal(toolDescriptionText(de, 'code', false, 'edit_file', 'Theirs'), 'Theirs', 'a box that is not in-app is never re-worded');
 });
 
-test('#615 the composer menu words the boxes and reasons through the shared helpers', () => {
-  const src = read('src/components/ToolCatalogue.tsx');
-  assert.match(src, /toolReasonText\(t, box\.reasonCode, box\.reason\)/);
-  assert.match(src, /toolDescriptionText\(/);
-  assert.match(read('src/tool-catalogue.ts'), /inApp\?: boolean/);
+test('#615 the tool catalogue type carries the server\'s inApp flag, which toolboxCopy reads', () => {
+  // The classic composer menu (ToolCatalogue.tsx) is gone; the v2 + menu is checked in locale-615-626-628.test.cjs.
+  assert.match(read('src/shared/tool-catalogue.ts'), /inApp\?: boolean/);
 });
 
 // ── #634: the Stopped placeholder ────────────────────────────────────────────────────────────────
-const { STOPPED_SENDER, LEGACY_STOPPED_BODIES, isStoppedPlaceholder, messageBodyText, senderLabelText } = load('chat-labels');
+const { STOPPED_SENDER, LEGACY_STOPPED_BODIES, isStoppedPlaceholder, messageBodyText, senderLabelText } = load('shared/chat-labels');
 
 test('#634 a stopped reply is stored as a token and worded when drawn, in the language active then', () => {
   const stopped = { role: 'assistant', senderLabel: STOPPED_SENDER, content: '' };
@@ -100,13 +100,12 @@ test('#634 only a stopped assistant reply with no real content is a placeholder'
   // #1447: Stop during the thinking phase. The Stop handler labels a thinking-only reply Stopped exactly
   // when the body draws it as the Stopped placeholder (its thinking is drawn on its own); a reply labelled
   // Stopped with an empty body, or a placeholder that never gets the label, is the #1447 bug.
-  const app = read('src/App.tsx');
-  const oldStop = /m\.id === replyId && !m\.content && !m\.reasoning\s*\? \{ \.\.\.m, senderLabel: STOPPED_SENDER \}/.test(app);
-  const newStop = /m\.id === replyId && !m\.content\s*\? \{ \.\.\.m, senderLabel: STOPPED_SENDER \}/.test(app);
-  assert.ok(oldStop !== newStop, 'the Stop handler labels a reply Stopped in exactly one of the two known ways');
+  const app = read('src/v2/data/use-chat.ts');
+  const labelsStopped = /patchReply\(replyId, \(m\) => \(m\.content \? \{ \.\.\.m, stopped: true \} : \{ \.\.\.m, senderLabel: STOPPED_SENDER \}\)\)/.test(app);
+  assert.ok(labelsStopped, 'the v2 Stop handler labels a reply with no content Stopped');
   const thinkingOnly = { role: 'assistant', senderLabel: STOPPED_SENDER, content: '', reasoning: 'thought before Stop' };
-  assert.equal(isStoppedPlaceholder(thinkingOnly), newStop, 'a thinking-only reply is the placeholder exactly when Stop labels it');
-  if (newStop) assert.equal(messageBodyText(t, thinkingOnly), core.translate('de-DE', 'chat.stopped.content'));
+  assert.equal(isStoppedPlaceholder(thinkingOnly), labelsStopped, 'a thinking-only reply is the placeholder exactly when Stop labels it');
+  if (labelsStopped) assert.equal(messageBodyText(t, thinkingOnly), core.translate('de-DE', 'chat.stopped.content'));
   assert.equal(isStoppedPlaceholder({ role: 'assistant', senderLabel: STOPPED_SENDER, content: 'A partial answer.', reasoning: 'thought before Stop' }), false, 'an answer after thinking is kept');
   assert.equal(isStoppedPlaceholder({ role: 'assistant', senderLabel: 'Auto (fast)', content: '' }), false, 'an empty reply that was not stopped is not one');
   assert.equal(isStoppedPlaceholder({ role: 'user', senderLabel: STOPPED_SENDER, content: '' }), false);
@@ -115,26 +114,24 @@ test('#634 only a stopped assistant reply with no real content is a placeholder'
   assert.equal(senderLabelText(t, STOPPED_SENDER), core.translate('de-DE', 'chat.stopped.sender'), 'the sender label still maps through the catalogue');
 });
 
-test('#634 Stop no longer writes a translated sentence into the message, and the transcript draws through the helper', () => {
-  const app = read('src/App.tsx');
+test('#634 Stop no longer writes a translated sentence into the message', () => {
+  const app = read('src/v2/data/use-chat.ts');
   assert.match(app, /senderLabel: STOPPED_SENDER/);
   assert.doesNotMatch(app, /translateNow\('chat\.stopped\.content'\)/);
-  const view = read('src/components/ChatView.tsx');
-  assert.match(view, /messageBodyText\(t, m\)/);
   // The saved history the server replays to the model drops an empty body, so a stopped reply is no longer replayed as a sentence.
   assert.match(read('server/chat.cjs'), /typeof h\.content === 'string' && h\.content\)/);
 });
 
 // ── #635: every component re-reads the preferences ──────────────────────────────────────────────
 test('#635 useAccountPreferences reads an external store, so no component can miss the account\'s answer', () => {
-  const src = read('src/user-preferences.ts');
+  const src = read('src/shared/user-preferences.ts');
   assert.match(src, /useSyncExternalStore\(subscribePreferences, currentPreferences, currentPreferences\)/);
   assert.doesNotMatch(src, /useState\(/, 'a useState copy taken at render is what missed the update');
   assert.match(src, /export function currentPreferences\(\): AccountPreferences \{ return current; \}/, 'the snapshot is the stored object, stable until the preferences change');
 });
 
 // ── #636: byte sizes ────────────────────────────────────────────────────────────────────────────
-const nf = load('number-format');
+const nf = load('shared/number-format');
 
 test('#636 binary units have locale names: Kio/Mio/Gio/Tio in French, IEC symbols elsewhere', () => {
   for (const [locale, gib, kib] of [['fr-FR', 'Gio', 'Kio'], ['fr-CA', 'Gio', 'Kio'], ['de-DE', 'GiB', 'KiB'], ['en-GB', 'GiB', 'KiB'], ['es-ES', 'GiB', 'KiB'], [undefined, 'GiB', 'KiB']]) {
@@ -179,41 +176,30 @@ test('#636 a size the server only sent as text is localised as a fallback: numbe
 test('#636 no models-segment string prints a byte unit after a placeholder: the code formats the whole size', () => {
   const models = ['en-GB', ...Object.keys(FILES)];
   for (const locale of models) {
-    const src = read(`src/i18n/models/${locale}.ts`);
+    const src = read(`src/shared/i18n/models/${locale}.ts`);
     const bad = [...src.matchAll(/\{\w+\}[\s  ]*(?:GiB|GB|TB|MB|KiB)\b/g)].map((m) => m[0]);
     assert.deepEqual(bad, [], `${locale}: ${bad}`);
   }
   // The two static labels that name their unit in brackets follow the locale.
-  assert.match(read('src/i18n/models/fr-FR.ts'), /'mm\.filters\.size': "Taille du fichier \(Go\)"/);
-  assert.match(read('src/i18n/models/fr-FR.ts'), /'mm\.fit\.memory': "Mémoire disponible \(Gio\)"/);
+  assert.match(read('src/shared/i18n/models/fr-FR.ts'), /'mm\.filters\.size': "Taille du fichier \(Go\)"/);
+  assert.match(read('src/shared/i18n/models/fr-FR.ts'), /'mm\.fit\.memory': "Mémoire disponible \(Gio\)"/);
   // The skill upload hint carries the limit as a parameter in every locale.
-  for (const locale of LOCALES) assert.match(read(`src/i18n/${locale}.ts`), /'projects\.skills\.addOptional': .*\{limit\}/, locale);
-  assert.doesNotMatch(read('src/i18n/fr-FR.ts'), /32 KiB/);
+  for (const locale of LOCALES) assert.match(read(`src/shared/i18n/${locale}.ts`), /'projects\.skills\.addOptional': .*\{limit\}/, locale);
+  assert.doesNotMatch(read('src/shared/i18n/fr-FR.ts'), /32 KiB/);
 });
 
-test('#636 the Models, Tune and Skill screens format sizes through the shared helpers', () => {
-  const mm = read('src/components/models/mm.ts');
+test('#636 the shared Models helpers format sizes through the locale helpers', () => {
+  const mm = read('src/shared/models/mm.ts');
   assert.match(mm, /export const gib = .*formatBinaryUnit\(n, 'GiB', appLocale\(\), digits\)/);
   assert.match(mm, /export const human = \(text: string\) => localizeSizeText\(text, appLocale\(\)\)/);
-  assert.match(read('src/components/InstructionSkills.tsx'), /formatBinaryUnit\(SKILL_LIMIT_KIB, 'KiB', t\.locale, 0\)/);
-  assert.match(read('src/components/models/LibraryTab.tsx'), /size\(disk\.free\)/);
-  assert.match(read('src/components/models/GuidedOptimize.tsx'), /gb\(roundModelSizeGB\(sizeGB\)\)/);
-  assert.doesNotMatch(read('src/components/models/GuidedOptimize.tsx'), /\} GiB|\)\} GB/);
-  assert.doesNotMatch(read('src/components/models/ConfigureTab.tsx'), /\)\} GiB/);
-  assert.match(read('src/components/StorageFileBrowser.tsx'), /formatBytes\(size, appLocale\(\)\)/);
-  // The chart units come out in the locale too.
-  assert.match(read('src/components/models/TimeChart.tsx'), /unitLabel\(unit\)/);
 });
 
-test('#636 the skill limit shown is the server limit', () => {
+test('#636 the skill limit the catalogue names (32 KiB) is the server limit', () => {
   assert.match(read('server/instruction-skills.cjs'), /const MAX_BODY = 32768;/);
-  assert.match(read('src/components/InstructionSkills.tsx'), /const SKILL_LIMIT_KIB = 32;/);
 });
 
 // ── #637: the Diary in the phone preview ─────────────────────────────────────────────────────────
-test('#637 the Diary follows data-layout="mobile", and the Layout note says so in every locale', () => {
-  const css = read('src/styles/noevia.css');
-  for (const rule of [/:root\[data-layout="mobile"\] \.diary-layout \{[^}]*flex-direction: column/, /:root\[data-layout="mobile"\] \.diary-context \{[^}]*border-left: 0/, /:root\[data-layout="mobile"\] \.diary-composer-dock/, /:root\[data-layout="mobile"\] \.calendar-day/]) assert.match(css, rule);
+test('#637 the Layout note names the Diary in every locale', () => {
   const words = { 'en-GB': /Models and the Diary/, 'de-DE': /Modelle und Tagebuch/, 'es-ES': /el Diario/, 'fr-FR': /le Journal/, 'it-IT': /il Diario/, 'nb-NO': /og Dagbok/, 'nl-NL': /en Dagboek/, 'pt-BR': /o Diário/, 'sv-SE': /och Dagbok/ };
-  for (const [locale, re] of Object.entries(words)) assert.match(read(`src/i18n/settings/${locale}.ts`), new RegExp(`'appearance\\.layout\\.descDesktop': [^\\n]*${re.source}`), locale);
+  for (const [locale, re] of Object.entries(words)) assert.match(read(`src/shared/i18n/settings/${locale}.ts`), new RegExp(`'appearance\\.layout\\.descDesktop': [^\\n]*${re.source}`), locale);
 });

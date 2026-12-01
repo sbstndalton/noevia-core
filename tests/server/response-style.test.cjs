@@ -1,5 +1,5 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm'),ts=require('typescript');
-const code=ts.transpileModule(fs.readFileSync(path.join(__dirname,'../../src/response-style.ts'),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
+const code=ts.transpileModule(fs.readFileSync(path.join(__dirname,'../../src/shared/response-style.ts'),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
 const ex={};vm.runInNewContext(code,{exports:ex});
 const server=require('../../server/account-instructions.cjs');
 const combos=[{style:'default',advanced:{length:'auto',tone:'auto',formatting:'auto',emoji:'auto'},language:''},{style:'concise',advanced:{length:'short',tone:'formal',formatting:'minimal',emoji:'none'},language:'Norwegian'},{style:'detailed',advanced:{length:'long',tone:'casual',formatting:'structured',emoji:'some'},language:''}];

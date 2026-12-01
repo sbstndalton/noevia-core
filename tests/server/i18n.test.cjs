@@ -1,7 +1,7 @@
 // Interface translations (#231): the catalogue core, loaded from source the same way the other
 // src tests are (transpiled, run in a fresh context), with relative imports resolved to src/i18n.
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm'),ts=require('typescript');
-const dir=path.join(__dirname,'../../src/i18n');
+const dir=path.join(__dirname,'../../src/shared/i18n');
 const cache={},warnings=[];
 // name is relative to src/i18n ('core', 'settings/de-DE'); imports resolve from the importing file.
 function load(name){
@@ -19,23 +19,14 @@ const same=(a,b,m)=>assert.equal(JSON.stringify(a),JSON.stringify(b),m);
 const EN=load('en-GB').EN_GB;
 // The app loads non-English catalogues as chunks; node registers them directly for the checks below.
 const FILES={'de-DE':'DE_DE','es-ES':'ES_ES','fr-FR':'FR_FR','it-IT':'IT_IT','nb-NO':'NB_NO','nl-NL':'NL_NL','pt-BR':'PT_BR','sv-SE':'SV_SE'};
-// One entry per lazy-view segment: its constant suffix, the chunk that registers its English part
-// (settings/index.ts etc., what the real view's chunk does), and the component(s) allowed to pull
-// its strings into their own chunk.
+// One entry per lazy-view segment: its constant suffix, and the chunk that registers its English part (<segment>/index.ts, what the
+// real view's chunk does). Which classic component owned a segment is no longer checked: those components are gone with the classic UI.
 const SEGMENT_DEFS={
-  // ArchivedChats (#1503) is on the first screen and names the Settings section it links to, so it
-  // loads the segment on demand with a dynamic import (checked below), never a static one.
-  settings:{suffix:'SETTINGS',owners:/^components\/(SettingsShell|ProviderForm|ChatGptConnect|connectors\/|data\/ArchivedChats$)/},
-  // Diary's and Projects' child components rely on their lazy entry (DiaryView, ProjectsView)
-  // having already registered the segment, rather than each importing it themselves.
-  projects:{suffix:'PROJECTS',owners:/^components\/ProjectsView$/},
-  diary:{suffix:'DIARY',owners:/^components\/DiaryView$/},
-  // Customise (PluginsView: skills, connectors, plugins) is the only owner; it also renders
-  // ConnectorsSettings, which pulls in the settings segment on its own account.
-  customise:{suffix:'CUSTOMISE',owners:/^components\/plugins\/PluginsView$/},
-  // The model manager page (#293): only its lazy root registers the segment; every panel below
-  // it (components/models/*, NativeCalibration, MtpControl, SamplingPresetsControl) relies on that.
-  models:{suffix:'MODELS',owners:/^components\/models\/ModelManagerPage$/},
+  settings:{suffix:'SETTINGS'},
+  projects:{suffix:'PROJECTS'},
+  diary:{suffix:'DIARY'},
+  customise:{suffix:'CUSTOMISE'},
+  models:{suffix:'MODELS'},
 };
 const SEGMENT_NAMES=Object.keys(SEGMENT_DEFS);
 assert.equal(Object.keys(core.CATALOGUES).join(),'en-GB,en-US','only English is bundled eagerly');
@@ -162,14 +153,6 @@ test('plural keys come in pairs, and catalogues are bundled, not fetched',()=>{
   }
 });
 
-test('every appearance sync status useAppearance can report has a translation in Settings',()=>{
-  const hook=fs.readFileSync(path.join(__dirname,'../../src/useAppearance.ts'),'utf8');
-  const settings=fs.readFileSync(path.join(__dirname,'../../src/components/GeneralSettings.tsx'),'utf8');
-  const statuses=[...new Set([...hook.matchAll(/setStatus\('([^']+)'\)/g)].map(m=>m[1]))];
-  assert.ok(statuses.length>=4);
-  for(const s of statuses)assert.ok(settings.includes(`'${s}': 'appearance.status.`),`untranslated appearance status: ${s}`);
-});
-
 test('the chunk loader map holds only supported non-English ids; anything else never imports',async()=>{
   const loaders=load('loaders');
   same(Object.keys(loaders.LOADERS).sort(),core.SUPPORTED.filter(l=>!l.startsWith('en-')).sort());
@@ -210,7 +193,7 @@ test('a chunk loads once and is cached; a failed one stays English, logs once an
 });
 
 test('every Cowork fallback reason has a message key', () => {
-  const src = fs.readFileSync(path.join(__dirname, '../../src/chat-mode.ts'), 'utf8');
+  const src = fs.readFileSync(path.join(__dirname, '../../src/shared/chat-mode.ts'), 'utf8');
   const codes = src.match(/export type FallbackReason = ([^;]+);/)[1].match(/'(\w+)'/g).map((c) => c.slice(1, -1));
   assert.equal(codes.length, 4);
   for (const c of codes) assert.ok(EN[`mode.reason.${c}`], c);
@@ -269,37 +252,8 @@ function keysUsedIn(relPath){
   const src=fs.readFileSync(path.join(__dirname,'../../src',relPath),'utf8');
   return new Set([...src.matchAll(KEY_LITERAL)].map(m=>m[2]));
 }
-// Modules in the first-load bundle (App.tsx's own graph — ProjectView/EditProjectModal/
-// ProjectIdentity are imported eagerly by App.tsx, not through lazy-views.tsx; AccountMenu and
-// ChatView/Sidebar/App render on the first screen; DiaryModal is where MarkdownPreview lives,
-// which ChatView also renders for ordinary chat messages).
-const EAGER_MODULES=['components/ProjectView.tsx','components/EditProjectModal.tsx','components/ProjectIdentity.tsx','components/AccountMenu.tsx','components/ChatView.tsx','components/Sidebar.tsx','App.tsx','components/DiaryModal.tsx'];
-// The lazy Diary and Projects views and every child only they render.
-const DIARY_MODULES=['components/DiaryView.tsx','components/DiaryCalendar.tsx','components/DiaryContextPanel.tsx','components/DiaryModal.tsx','components/DiaryMarkdownWorkspace.tsx','components/diary-graph/LocalGraph.tsx','components/DiaryStorageStatus.tsx','components/DiaryWorkspaceTrash.tsx','components/DiaryWorkspaceImport.tsx'];
-const PROJECTS_MODULES=['components/ProjectsView.tsx'];
-
 // A t.plural('x.y', n) call cites the bare base ('x.y'), never the '.one'/'.other' pair itself.
 const inBase=(k)=>k in EN||(`${k}.one` in EN&&`${k}.other` in EN);
-test('every projects.*/diary.*/account.* key used by an eager (first-load) module is in the base catalogue',()=>{
-  for(const file of EAGER_MODULES){
-    const used=[...keysUsedIn(file)].filter(k=>SEGMENT_PREFIX.projects.test(k)||SEGMENT_PREFIX.diary.test(k)||k.startsWith('account.'));
-    const missing=used.filter(k=>!inBase(k));
-    same(missing,[],`${file} uses a key not in the base catalogue: ${missing.join(', ')} — it is eager, so a lazy-segment-only key would render literally until that segment's chunk loads`);
-  }
-});
-
-test('ProjectsView and DiaryView (and their lazy-only children) use only base keys or their own segment, never the other segment',()=>{
-  const check=(files,ownSegment,otherSegment)=>{
-    for(const file of files){
-      const used=[...keysUsedIn(file)].filter(k=>SEGMENT_PREFIX[otherSegment].test(k));
-      const foreign=used.filter(k=>!inBase(k));// a base key with that prefix (e.g. diary.markdown.*) is fine anywhere
-      same(foreign,[],`${file} (in the ${ownSegment} segment) uses a ${otherSegment}.* key that is not in the base catalogue: ${foreign.join(', ')}`);
-    }
-  };
-  check(PROJECTS_MODULES,'projects','diary');
-  check(DIARY_MODULES,'diary','projects');
-});
-
 test('the base English catalogue holds no Projects- or Diary-only string (ProjectView/EditProjectModal/ProjectIdentity are not lazy, so their own keys stay in the base)',()=>{
   const strayProjects=Object.keys(EN).filter(k=>SEGMENT_PREFIX.projects.test(k)&&Object.prototype.hasOwnProperty.call(ENSEG.projects,k));
   same(strayProjects,[],'a projects.* key exists in both the base and the projects segment');
@@ -321,16 +275,6 @@ test('no key is defined in more than one segment, and the base catalogue module 
   }
   const coreSrc=fs.readFileSync(path.join(dir,'core.ts'),'utf8');
   for(const s of SEGMENT_NAMES)assert.doesNotMatch(coreSrc,new RegExp(`^import \\{[^}]*\\} from '\\./${s}`,'m'),`core imports the ${s} segment's strings at runtime`);
-  // Only each segment's own lazy view(s) register its English part.
-  for(const s of SEGMENT_NAMES){
-    const users=[];(function walk(d){for(const f of fs.readdirSync(d)){const p=path.join(d,f);if(fs.statSync(p).isDirectory()){if(f!=='i18n')walk(p);}else if(/\.tsx?$/.test(f)&&new RegExp(`i18n/${s}['"/]`).test(fs.readFileSync(p,'utf8')))users.push(path.relative(path.join(__dirname,'../../src'),p).replace(/\.tsx?$/,'').replace(/\\/g,'/'));}})(path.join(__dirname,'../../src'));
-    for(const u of users)assert.match(u,SEGMENT_DEFS[s].owners,`${u} pulls the ${s} strings into its chunk`);
-  }
-  // ArchivedChats is an eager module, so if it loads the settings strings it does so on demand: a static
-  // import would put the whole segment in the first-load bundle.
-  const archived=fs.readFileSync(path.join(__dirname,'../../src/components/data/ArchivedChats.tsx'),'utf8');
-  assert.doesNotMatch(archived,/^import[^;]*i18n\/settings['"]/m,'ArchivedChats imports the settings strings statically');
-  if(/i18n\/settings['"]/.test(archived))assert.match(archived,/import\('\.\.\/\.\.\/i18n\/settings'\)/,'ArchivedChats loads the settings strings on demand');
 });
 
 // Generic version of the Settings-specific lifecycle test below, run once per lazy segment with a
@@ -384,11 +328,7 @@ test('Settings keys: partial segment falls back per key, and shell keys never de
   assert.equal(core.translate('fr-FR','settings.title'),core.CATALOGUES['fr-FR']['settings.title'],'shell keys never depend on the segment');
 });
 
-test('Settings search matches English keywords as well as the translated ones',()=>{
-  const shell=fs.readFileSync(path.join(__dirname,'../../src/components/SettingsShell.tsx'),'utf8');
-  assert.match(shell,/\['connectors', 'Connected apps', '[^']*\bplugins\b[^']*'\]/,'English connector keywords include plugins');
-  // The haystack joins the English keywords, the translated ones and the English label.
-  assert.match(shell,/\[keywords, ownKeywords\.startsWith\('settings\.'\) \? '' : ownKeywords, own === label \? '' : label\.toLowerCase\(\)\]/);
+test('the translated Settings keywords exist beside the English ones',()=>{
   assert.doesNotMatch(core.translate('de-DE','settings.keywords.connectors'),/^settings\./);
 });
 
@@ -417,25 +357,7 @@ test('mm.* keys are used only inside the model manager chunk, and every one it u
   }
 });
 
-test('the model manager modules are reached only through the lazy ModelManagerPage chunk, never the first-load bundle',()=>{
-  // A static import of a model manager module from anywhere else would pull it (and its mm.*
-  // keys) into that importer's chunk, where the segment may not be registered.
-  const stems=new Set(MODELS_MODULES.map(f=>f.replace(/\.tsx?$/,'')));
-  for(const file of srcFiles()){
-    if(stems.has(file.replace(/\.tsx?$/,'')))continue;
-    const src=fs.readFileSync(path.join(SRC,file),'utf8');
-    for(const m of src.matchAll(/^import[^'"]*['"]([^'"]+)['"]/gm)){
-      if(!m[1].startsWith('.'))continue;
-      const target=path.posix.normalize(path.posix.join(path.posix.dirname(file),m[1]));
-      assert.ok(!stems.has(target),`${file} statically imports ${target}, a model manager module`);
-    }
-  }
-  const lazy=fs.readFileSync(path.join(SRC,'lazy-views.tsx'),'utf8');
-  assert.match(lazy,/lazyView\(\(\) => import\('\.\/components\/models\/ModelManagerPage'\)/,'ModelManagerPage stays a dynamic import');
-  for(const file of EAGER_MODULES){
-    const used=[...keysUsedIn(file)].filter(k=>SEGMENT_PREFIX.models.test(k));
-    same(used,[],`${file} is in the first-load bundle but uses model manager keys`);
-  }
+test('no mm.* key is in the base catalogue (the model manager strings are their own segment)',()=>{
   const base=Object.keys(EN).filter(k=>SEGMENT_PREFIX.models.test(k));
   same(base,[],'mm.* keys in the base catalogue');
 });
@@ -475,13 +397,7 @@ test('every plural form of the model manager and the new Settings screens keeps 
   assert.equal(core.translatePlural('en-GB','serviceStatus.mcp.discovered',160),'160 tools discovered');
 });
 
-test('the chat model picker, Auto summary, system label, Diary storage and file sharing use base keys only (they render outside any lazy segment)',()=>{
-  for(const file of ['components/ModelPopup.tsx','routing-copy.ts','components/StoragePicker.tsx','components/DiarySharing.tsx']){
-    const used=[...keysUsedIn(file)].filter(k=>/^[a-z][a-zA-Z]*\.[a-zA-Z]/.test(k)&&!/\.(tsx?|js|json|com|gguf)$/.test(k));
-    const missing=used.filter(k=>!inBase(k));
-    same(missing,[],`${file} uses keys outside the base catalogue: ${missing.join(', ')}`);
-  }
-  for(const file of MODELS_MODULES)assert.doesNotMatch(fs.readFileSync(path.join(SRC,file),'utf8'),/SYSTEM_MODEL_LABEL/,`${file} renders the English system label`);
+test('the German routing words are in the base catalogue',()=>{
   assert.equal(core.translate('de-DE','routing.fast',{model:'m'}),'Schnell: m');
 });
 
