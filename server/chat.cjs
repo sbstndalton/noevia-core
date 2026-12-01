@@ -633,9 +633,11 @@ function createChatHandler({
     }
 
     const sysParts = [];
+    let excerptPart = null; // #3547: the knowledge-file excerpts in sysParts are the user's file text, not app text
     let autoSkillBlock = '';
     const accountSettings = require('./account-instructions.cjs').read(currentWorkspace().dir);
     const accountPart = require('./account-instructions.cjs').systemPart(accountSettings); // style, advanced controls and response language
+    const accountStyleText = require('./account-instructions.cjs').styleLines(accountSettings).join('\n'); // app-written (fixed phrasing, a validated language name)
     if (accountPart) sysParts.push(accountPart);
     // #1573: today's date and the rule for time-sensitive answers, so a "latest" question is answered from the
     // tool results, not from the model's training data. The day, not the time: see current-time-part.cjs.
@@ -657,7 +659,8 @@ function createChatHandler({
         if (codePart) sysParts.push(codePart);
       }
       if (filesBlock && (!chatAttachments || body.compactOnly)) {
-        sysParts.push(`Relevant knowledge-file excerpts for this message:\n${filesBlock}`);
+        excerptPart = `Relevant knowledge-file excerpts for this message:\n${filesBlock}`;
+        sysParts.push(excerptPart);
       }
       if (filesBlock && chatAttachments && !body.compactOnly) {
         // Right before the latest user message (which normalizeReplayHistory placed last).
@@ -970,8 +973,16 @@ function createChatHandler({
         // with the user's turn rather than the system message.
         // #1644: the server's date block (about 700 characters, no user data) is left out of what the router reads; it
         // would use most of the 1,000-character chunk. The rest of the system text is still checked in full.
-        const routerBase = sysParts.filter((part) => part !== brainBlock && part !== timePart).join('\n\n');
-        const routerSystem = chatAttachments && filesBlock && !body.compactOnly ? [routerBase, filesBlock].join('\n\n') : routerBase;
+        // #3547 review: split by AUTHOR. Only app-written text (the time block, the style lines, the frame block) is exempt
+        // from completeness; the user's custom instructions, memory, project name/goal/instructions, shared Code tasks,
+        // notices that quote file names and skills count as user content, so a cut of them makes the input partial.
+        const routerSystem = rm.splitSystemByAuthor(sysParts, {
+          skip: [brainBlock, timePart, excerptPart],
+          app: [frameBlock],
+          split: accountPart ? new Map([[accountPart, { app: accountStyleText, user: accountSettings.text }]]) : undefined,
+        });
+        // #3547: the file text (a project's excerpts, a free chat's attached files) is the user's own content: the router must see all of it.
+        const routerFiles = filesBlock || '';
         const attachmentNames = [...(project?.assets || []).map((a) => a.name), ...(project?.files || []).map((f) => f.name)].filter((n) => typeof n === 'string');
         const routeUserId = requestScope.getStore()?.workspace?.userId || null;
         const decided = await rm.resolveRoute({
@@ -981,7 +992,7 @@ function createChatHandler({
           preFlag: settings.mode === 'hybrid' ? (rm.preRule(message) || rm.preRule(attachmentNames.join('\n')) || rm.preRule(sentText)) : null,
           // #779 F1: the router reads bounded chunks sized to the decision service's real budget. #1640
           // review: with whether they hold everything a cloud route sends; if not, the check cannot clear it.
-          check: () => routingModes.sensitivity(rm.routerInput({ message, system: routerSystem, history: mappedHistory, attachments: attachmentNames },
+          check: () => routingModes.sensitivity(rm.routerInput({ message, system: routerSystem.system, appSystem: routerSystem.appSystem, files: routerFiles, history: mappedHistory, attachments: attachmentNames },
             { chunkChars: typeof routingModes.chunkChars === 'function' ? routingModes.chunkChars() : undefined,
               maxChunks: typeof routingModes.maxChunks === 'function' ? routingModes.maxChunks() : undefined })),
           ask: async (flag) => {
