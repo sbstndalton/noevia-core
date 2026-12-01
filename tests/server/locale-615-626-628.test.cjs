@@ -3,7 +3,7 @@
 // catalogue by id whatever the server's `source` says, the reply's "Using:" list and chat chrome
 // follow the interface language, and the backup size uses the locale's byte units. Loads the real
 // catalogues and the small pure modules from source, like locale-613-616-620.test.cjs. Everything
-// read from disk is under apps/web, since the Docker image holds nothing else.
+// read from disk is under the web client's src/ (src/shared and src/v2), since the Docker image holds nothing else.
 const test = require('node:test'), assert = require('node:assert/strict');
 const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm'), ts = require('typescript');
 
@@ -20,15 +20,15 @@ function load(file) {
   return exports_;
 }
 
-const core = load('i18n/core');
+const core = load('shared/i18n/core');
 const FILES = { 'de-DE': 'DE_DE', 'es-ES': 'ES_ES', 'fr-FR': 'FR_FR', 'it-IT': 'IT_IT', 'nb-NO': 'NB_NO', 'nl-NL': 'NL_NL', 'pt-BR': 'PT_BR', 'sv-SE': 'SV_SE' };
-for (const [locale, name] of Object.entries(FILES)) core.registerCatalogue(locale, load(`i18n/${locale}`)[name]);
-const EN = load('i18n/en-GB').EN_GB;
+for (const [locale, name] of Object.entries(FILES)) core.registerCatalogue(locale, load(`shared/i18n/${locale}`)[name]);
+const EN = load('shared/i18n/en-GB').EN_GB;
 const LOCALES = ['en-GB', ...Object.keys(FILES)];
 const tFor = (locale) => Object.assign((key, params) => core.translate(locale, key, params), { locale, plural: (key, count, params) => core.translatePlural(locale, key, count, params) });
-const { toolboxCopy, isInAppBox, TOOLBOX_DESCRIPTION_IDS, TOOLBOX_LABEL_IDS } = load('toolbox-copy');
-const { senderLabelText, toolScopeText } = load('chat-labels');
-const { formatBytes } = load('number-format');
+const { toolboxCopy, isInAppBox, TOOLBOX_DESCRIPTION_IDS, TOOLBOX_LABEL_IDS } = load('shared/toolbox-copy');
+const { senderLabelText, toolScopeText } = load('shared/chat-labels');
+const { formatBytes } = load('shared/number-format');
 
 const read = (rel) => fs.readFileSync(path.join(__dirname, '../..', rel), 'utf8');
 // The English wording each in-app box has on the server, straight from the files that define it.
@@ -84,11 +84,9 @@ test('#615 a third party’s box keeps the name and description it sent, even un
 });
 
 test('#615 the composer, popup and catalogue read the server’s inApp flag through toolboxCopy', () => {
-  assert.match(read('src/types.ts'), /inApp\?: boolean/);
-  // #1006: the model dialog no longer lists toolsets; the composer's + menu does.
-  for (const file of ['ComposerActions', 'ToolCatalogue']) assert.match(read(`src/components/${file}.tsx`), /toolboxCopy\(t, /, file);
-  // Spread first, so the flag reaches toolboxCopy from the server's summary.
-  assert.match(read('src/components/ToolCatalogue.tsx'), /toolboxCopy\(t, box\)/);
+  assert.match(read('src/shared/types.ts'), /inApp\?: boolean/);
+  // The composer's + menu (v2 ToolsMenu; the classic ComposerActions and ToolCatalogue are gone) words in-app toolsets through toolboxCopy.
+  assert.match(read('src/v2/components/ToolsMenu.tsx'), /isInAppBox\(b\) \? toolboxCopy\(sharedT, b\)/);
 });
 
 test('#624 the "Using:" list is worded per box id, and falls back to the server label', () => {
@@ -97,9 +95,9 @@ test('#624 the "Using:" list is worded per box id, and falls back to the server 
   assert.equal(toolScopeText(tFor('fr-FR'), boxes), 'Base, Journal, Nextcloud Notes, Third party');
   assert.equal(toolScopeText(tFor('en-GB'), boxes), 'Core, Diary, Nextcloud Notes, Third party');
   assert.equal(tFor('de-DE')('chat.scope.using', { tools: toolScopeText(tFor('de-DE'), boxes.slice(0, 2)) }), 'Verwendet: Kern, Tagebuch');
-  const chat = read('src/components/ChatView.tsx'), app = read('src/App.tsx');
-  assert.match(chat, /toolScopeText\(t, m\.toolScopeBoxes\)/);
-  assert.match(app, /toolScopeBoxes: ev\.boxes/);
+  // v2: the reply's scope line words the boxes through toolScopeText, and the stream's boxes reach the reply.
+  assert.match(read('src/v2/surfaces/Chat.tsx'), /toolScopeText\(sharedT, m\.toolScopeBoxes\)/);
+  assert.match(read('src/v2/data/use-chat.ts'), /toolScopeBoxes: ev\.boxes/);
 });
 
 test('#626 the reply’s sender label, tool-call counts and status words follow the interface language', () => {
@@ -120,13 +118,6 @@ test('#626 the reply’s sender label, tool-call counts and status words follow 
   assert.equal(de('chat.status.thinking'), 'denkt nach…');
   assert.equal(fr('chat.status.generating'), 'génération…');
   assert.equal(de('chat.stopped.content'), 'Gestoppt, bevor eine Antwort geschrieben wurde.');
-  assert.equal(fr('chat.cowork.starting'), 'démarrage d’une tâche…');
-  assert.equal(fr('chat.cowork.failed', { reason: 'HTTP 500' }), 'La tâche Cowork n’a pas démarré — HTTP 500');
-  assert.equal(de('chat.cowork.startedBranch', { repo: 'demo', branch: 'main' }), 'Cowork-Aufgabe in **demo** auf Branch `main` gestartet.');
-  const calls = read('src/components/ToolCalls.tsx'), chat = read('src/components/ChatView.tsx'), app = read('src/App.tsx');
-  for (const english of ["'thinking…'", "'generating…'", "'call' : 'calls'", 'awaiting approval`']) assert.ok(!chat.includes(english) && !calls.includes(english), `still hard-coded: ${english}`);
-  for (const english of ["'Stopped before a reply was written.'", "'starting a task…'", 'Cowork task did not start —']) assert.ok(!app.includes(english), `App still hard-codes ${english}`);
-  assert.match(calls, /t\.plural\('chat\.toolCalls\.count'/);
 });
 
 test('#627 the Code tab’s architect options and their reasons have catalogue keys in every locale', () => {
@@ -142,9 +133,6 @@ test('#628 the backup size goes through formatBytes, so French says ko/Mo like t
   assert.match(formatBytes(652 * 1024, 'fr-FR').replace(/\s/g, ' '), /^652 ko$/);
   assert.match(formatBytes(3 * 1024 * 1024, 'fr-FR').replace(/\s/g, ' '), /^3,0 Mo$|^3 Mo$/);
   assert.match(formatBytes(652 * 1024, 'en-GB'), /^652 kB$/);
-  const src = read('src/components/offsite-backup/OffsiteBackupSettings.tsx');
-  assert.match(src, /formatBytes\(n, appLocale\(\)\)/);
-  assert.doesNotMatch(src, /KB`|MB`/);
 });
 
 test('every new key exists in every locale with its placeholders', () => {

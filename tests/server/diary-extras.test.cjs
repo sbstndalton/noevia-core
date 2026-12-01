@@ -1,24 +1,14 @@
 'use strict';
-const test = require('node:test'), assert = require('node:assert/strict'), fs = require('node:fs'), path = require('node:path'), vm = require('node:vm');
-const ts = require('typescript');
+// The server half of the Diary assistant's optional extras (server/diary-extras.cjs): extras off never adds context, the
+// reference block is framed and bounded, internal projects are never listed. The classic client half (src/diary-extras.ts,
+// prepareDiaryExtras) was removed with the classic UI (noevia-web #157); the v2 Diary extras tab (src/v2/surfaces/DiaryExtras.tsx)
+// has no optional-inference exchange, and noevia-web's own tests/client/v2-diary*.test.cjs cover that screen.
+const test = require('node:test'), assert = require('node:assert/strict');
 const server = require('../../server/diary-extras.cjs');
-const source = fs.readFileSync(path.join(__dirname, '../../src/diary-extras.ts'), 'utf8').replace(/^import .*;\n/m, '').replace(/export /g, '');
-const js = ts.transpileModule(source, {compilerOptions:{target:ts.ScriptTarget.ES2022}}).outputText;
-function runner(streamChat) { const ctx = {streamChat}; vm.createContext(ctx); vm.runInContext(js, ctx); return ctx.prepareDiaryExtras; }
-test('extras off never starts an optional inference or tool exchange', async () => {
-  assert.equal(await runner(() => { throw Error('must not run'); })(false, 'private diary', 'fixture', () => {}), '');
+test('extras off never adds optional context', () => {
   for (const enabled of [undefined, false, 'true', 1]) assert.equal(server.reference({ extrasEnabled: enabled, extraContext: 'untrusted' }), '');
 });
-test('extras keep approvals/results paired and send only the current question', async () => {
-  const seen = []; let request;
-  const run = runner(async function* (body) { request = body; yield {type:'tool',index:0,name:'write',args:'{}'}; yield {type:'tool_pending',index:0,id:'approval-fixture'}; yield {type:'tool_result',index:0,text:'ERROR: the user denied'}; yield {type:'delta',text:'Write was denied.'}; yield {type:'done'}; });
-  assert.equal(await run(true,'synthetic question','fixture-session',e=>seen.push(e)), 'Write was denied.');
-  assert.equal(request.extrasEnabled, true); assert.equal(request.history.length, 0); assert.equal(request.projectId, undefined);
-  assert.deepEqual(seen.filter(e=>e.index===0).map(e=>e.type), ['tool','tool_pending','tool_result']);
-});
-test('failed or interrupted optional context rejects before capture; reference is bounded', async () => {
-  await assert.rejects(runner(async function* () { yield {type:'error',text:'unavailable'}; })(true,'q','s',()=>{}), /unavailable/);
-  await assert.rejects(runner(async function* () { yield {type:'delta',text:'partial'}; })(true,'q','s',()=>{}), /interrupted/);
+test('optional context is framed as untrusted and bounded', () => {
   const framed=server.reference({extrasEnabled:true,extraContext:'x'.repeat(20000)});assert.equal(framed.length,12000);assert.match(framed,/^<untrusted kind="Diary attachment excerpts">[\s\S]*<\/untrusted>$/);
 });
 test('internal contexts have no optional tools by default and free chats remain distinct', () => {

@@ -8,7 +8,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const ts = require('typescript');
 
-const dir = path.join(__dirname, '../../src/i18n');
+const dir = path.join(__dirname, '../../src/shared/i18n');
 const cache = {};
 function load(name) {
   if (cache[name]) return cache[name];
@@ -70,7 +70,7 @@ test('every reason id the server can send has a translation (#618)', () => {
 });
 
 test('the Code panel has a status word and an action label for everything the server can send (#617)', () => {
-  const api = src('components/code/api.ts');
+  const api = src('shared/code/api.ts');
   const status = api.match(/id: string; status: ([^;]+);/)[1].match(/'(\w+)'/g).map((s) => s.slice(1, -1));
   assert.ok(status.includes('waiting_approval') && status.includes('interrupted'), status.join());
   for (const s of status) assert.ok(EN[`code.status.${s}`], `code.status.${s}`);
@@ -78,16 +78,6 @@ test('the Code panel has a status word and an action label for everything the se
   assert.ok(actions.length >= 10, actions.join());
   for (const a of actions) assert.ok(EN[`code.action.${a}`], `code.action.${a}`);
   assert.ok(EN['code.prep.direct.label'] && EN['code.prep.direct.reason']);
-});
-
-test('every catalogue key the Code landing, Code panel and Backups page name exists (#617, #618)', () => {
-  const known = (k) => k in EN || k in EN_SETTINGS || `${k}.one` in EN || `${k}.one` in EN_SETTINGS || /^settings\.section\./.test(k) || /^(sidebar\.|common\.)/.test(k);
-  for (const file of ['components/CodingWorkspace.tsx', 'components/code/CodePanel.tsx', 'components/features/FeatureSettings.tsx', 'components/features/DecisionServiceSettings.tsx',
-    'components/web-address/WebAddressSettings.tsx', 'components/offsite-backup/OffsiteBackupSettings.tsx', 'components/offsite-backup/GoogleDriveSetup.tsx']) {
-    const keys = [...src(file).matchAll(/'((?:code|gdrive|features|decision|webAddress|backups|admin)\.[A-Za-z0-9_.]+)'/g)].map((m) => m[1]);
-    assert.ok(keys.length > 0, file);
-    for (const k of keys) assert.ok(known(k), `${file} uses ${k}, which is not in the catalogue`);
-  }
 });
 
 test('the new Code and Google Drive strings live in the base catalogue, the page strings in the Settings segment (#617, #618)', () => {

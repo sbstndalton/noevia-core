@@ -1,5 +1,5 @@
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path'),vm=require('node:vm'),ts=require('typescript'),zlib=require('node:zlib');
-const code=ts.transpileModule(fs.readFileSync(path.join(__dirname,'../../src/components/data/readExport.ts'),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
+const code=ts.transpileModule(fs.readFileSync(path.join(__dirname,'../../src/shared/readExport.ts'),'utf8'),{compilerOptions:{module:ts.ModuleKind.CommonJS,target:ts.ScriptTarget.ES2022}}).outputText;
 const exports_={};vm.runInNewContext(code,{exports:exports_,TextDecoder,DataView,Uint8Array,Response,Blob,DecompressionStream,Error});
 const {readConversationsFile:read}=exports_;
 const {zipStore}=require('../../server/chat-export.cjs');
