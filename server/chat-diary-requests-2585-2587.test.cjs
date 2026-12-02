@@ -12,7 +12,7 @@ const { createChatHandler } = require('./chat.cjs');
 
 const USER = { id: 'qa-user', role: 'member' };
 
-async function turn(t, { project, diaryEnabled, body }) {
+async function turn(t, { project, diaryEnabled, body, chatToolRouter, allToolboxes }) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'noevia-diary-requests-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const events = [], res = new EventEmitter();
   res.writeHead = () => {}; res.setHeader = () => {};
@@ -42,14 +42,14 @@ async function turn(t, { project, diaryEnabled, body }) {
     skillsIndexFor: () => [], getProvider: () => ({ id: 'default', baseUrl: 'http://qa-engine.invalid' }), providerHeaders: () => ({}), autoRoles: () => null,
     visionDescriptions: new Map(), visionProbe: async () => ({ supported: false, reason: 'qa' }),
     chatSkillRouter: { select: async () => ({ loaded: [] }) }, oauthServerIds: () => new Set(), accountReady: () => true, mcpOAuth: { connected: () => false },
-    chatToolRouter: { select: async (ids) => ({ ids, routed: false }) }, DEFAULT_TOOLBOXES: ['core'], CONNECTOR_BOXES: new Set(), connectedBoxes: () => [],
+    chatToolRouter: chatToolRouter || { select: async (ids) => ({ ids, routed: false }) }, DEFAULT_TOOLBOXES: ['core'], CONNECTOR_BOXES: new Set(), connectedBoxes: () => [],
     toolPolicy: { mode: () => 'ask' }, requestScope: { getStore: () => ({ authn: { user: USER }, workspace: { userId: USER.id } }) },
     // The selection each resolution is asked for (the turn's boxes, after the Diary and sign-in filters).
     resolveTools: (selection) => { selections.push([...(selection.toolboxes || [])]); return { tools: [], dropped: [] }; }, isWriteTool: () => true,
     rag: { filesContext: async () => null }, prefill: { recordSample() {} }, reduceToolResult: () => ({ text: 'reduced' }), diaryExtras: require('./diary-extras.cjs'),
     DIARY_BASE: 'http://qa-diary.invalid', TOOL_RESULT_CAP: 8000, json: (r, status, payload) => { answered.push({ status, payload }); r.end(); }, saveChats() {}, endpointApproved: () => true, diaryHeaders: () => ({}),
     lastLoadedModel: () => 'qa-model', classifyFastOrSmart: async () => 'fast', servedCatalogue: async () => [], modelsInstalled: async () => [], missingRoles: () => [], staleRolesError: () => null,
-    allToolboxes: () => [], grantContext: async (raw) => require('../tests/server/chat-grant-fixture.cjs').context(raw, { holder: { kind: 'absent' } }), chatWideApproved: () => false, recordUsage() {}, recordToolUse() {}, executeToolCall: async () => 'unused', awaitApproval: async () => 'deny',
+    allToolboxes: allToolboxes || (() => []), grantContext: async (raw) => require('../tests/server/chat-grant-fixture.cjs').context(raw, { holder: { kind: 'absent' } }), chatWideApproved: () => false, recordUsage() {}, recordToolUse() {}, executeToolCall: async () => 'unused', awaitApproval: async () => 'deny',
   });
   await handleChat({ headers: {} }, res, body, { user: USER });
   return { events, fetched, selections, answered, ended: res.writableEnded === true };
@@ -77,4 +77,25 @@ test('#2587: a diary space request naming a projectId runs as a Diary turn inste
   assert.ok(!answered.some((a) => a.status >= 500), JSON.stringify(answered));
   assert.ok(ended, 'the Diary stream ended the response');
   assert.ok(events.some((e) => e.type === 'done'), `the Diary turn completed (${JSON.stringify(events).slice(0, 300)})`);
+});
+
+test('Diary C.1: routing.routed pins matched or carried diary against topK=3 eviction', async (t) => {
+  const project = { id: 'qa-project', name: 'QA Project', model: 'qa-model', toolboxes: ['diary', 'core', 'web-search', 'gdrive'], files: [], chats: [{ id: 'qa-chat', title: 'QA chat' }] };
+  const diaryBox = { id: 'diary', tools: [{ function: { name: 'diary_read_month' } }] };
+  const dropDiaryRouter = { select: async (ids) => ({ ids: ids.filter((id) => id !== 'diary').slice(0, 3), routed: true }) };
+  const r1 = await turn(t, {
+    project, diaryEnabled: true, chatToolRouter: dropDiaryRouter, allToolboxes: () => [diaryBox],
+    body: { projectId: 'qa-project', chatId: 'qa-chat', message: 'Wanted to see if you could identify and list all the poeple mentioned in my diary.' },
+  });
+  assert.ok(r1.selections.some((ids) => ids.includes('diary')), `expected diary pinned in ${JSON.stringify(r1.selections)}`);
+
+  const r2 = await turn(t, {
+    project, diaryEnabled: true, chatToolRouter: dropDiaryRouter, allToolboxes: () => [diaryBox],
+    body: {
+      projectId: 'qa-project', chatId: 'qa-chat',
+      message: 'identify and list all the poeple mentioned',
+      history: [{ role: 'user', content: 'Check my diary' }, { role: 'tool', name: 'diary_read_month', content: '...' }],
+    },
+  });
+  assert.ok(r2.selections.some((ids) => ids.includes('diary')), `expected carried diary pinned in ${JSON.stringify(r2.selections)}`);
 });

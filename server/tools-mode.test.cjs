@@ -250,3 +250,54 @@ test('#1646: isPrivateDataBox is an allow-list: only core, web and offline-refer
 });
 
 test.after(() => { if (!skipWasm) assert.equal(ran, 2, 'a wasm-guarded test body did not run'); });
+
+test('Diary C.1: automaticBoxesFor detects diary, dairy typo, journal and temporal patterns without web-search', () => {
+  for (const msg of [
+    'What happened in my diary in September?',
+    'Check my dairy for September',
+    'What did I write in my journal?',
+    'What did yesterday I do?',
+    'Where did last week I go?',
+    'What did last month I write?',
+    'What is the latest in my diary?',
+  ]) {
+    const got = automaticBoxesFor(msg);
+    assert.ok(got.includes('diary'), `expected diary for ${JSON.stringify(msg)}, got ${JSON.stringify(got)}`);
+    assert.ok(!got.includes('web-search'), `expected no web-search for ${JSON.stringify(msg)}, got ${JSON.stringify(got)}`);
+  }
+});
+
+test('Diary C.1: automaticAdditions gates diary on privateData and carries diary locally for 3 user turns', () => {
+  const { carriedPublicBoxes } = require('./tools-mode.cjs');
+  const diaryBox = box('diary', ['diary_read_month', 'diary_list_months'], ['diary_read_month', 'diary_list_months']);
+  const all = [...BOXES, diaryBox];
+  const localAdd = (msg, extra = {}) => automaticAdditions({
+    message: msg, base: ['core'], boxes: all, connectorBoxes: new Set(['gdrive']),
+    isWriteTool: (n) => !READS.has(n) && !['diary_read_month', 'diary_list_months'].includes(n),
+    privateData: true, ...extra,
+  });
+
+  assert.deepEqual(localAdd('What happened in my diary in September?'), ['diary']);
+  assert.deepEqual(localAdd('What happened in my diary in September?', { privateData: false }), [], 'cloud/ungranted gets no diary');
+
+  const histWithin3 = [
+    { role: 'user', content: 'What happened in my diary in September?' },
+    { role: 'tool', name: 'diary_read_month', content: '...' },
+    { role: 'assistant', content: 'Here is September.' },
+    { role: 'user', content: 'Tell me more.' },
+    { role: 'assistant', content: 'Sure.' },
+    { role: 'user', content: 'Anything else?' },
+    { role: 'assistant', content: 'Nothing else.' },
+  ];
+  const carried3 = carriedPublicBoxes({ history: histWithin3, boxes: all });
+  assert.deepEqual(carried3, ['diary']);
+  assert.deepEqual(localAdd('identify and list all the poeple mentioned', { carried: carried3 }), ['diary']);
+  assert.deepEqual(localAdd('identify and list all the poeple mentioned', { carried: carried3, privateData: false }), [], 'non-private chat never carries');
+
+  const histAt4 = [
+    ...histWithin3,
+    { role: 'user', content: 'One more question.' },
+    { role: 'assistant', content: 'Okay.' },
+  ];
+  assert.deepEqual(carriedPublicBoxes({ history: histAt4, boxes: all }), [], 'at 4 user turns carry drops');
+});

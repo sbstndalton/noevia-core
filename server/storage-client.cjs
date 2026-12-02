@@ -451,6 +451,22 @@ async function readBinaryFile(conn, rawPath, opts) {
 // `ifNoneMatch: '*'` makes the PUT create-only (#687): if anything already exists at the path the
 // server answers 412 and nothing is written, with the same `code: 'changed'` and the same no-retry
 // and `code: 'unknown'` rules as If-Match.
+const PUT_CONTENT_TYPES = {
+  '.md': 'text/markdown; charset=utf-8',
+  '.markdown': 'text/markdown; charset=utf-8',
+  '.txt': 'text/plain; charset=utf-8',
+  '.json': 'application/json',
+  '.csv': 'text/csv; charset=utf-8',
+  '.yml': 'application/yaml',
+  '.yaml': 'application/yaml',
+  '.html': 'text/html; charset=utf-8',
+  '.htm': 'text/html; charset=utf-8',
+};
+const putContentType = (filePath) => {
+  const m = /\.[^./\\]+$/.exec(String(filePath || '').toLowerCase());
+  return (m && PUT_CONTENT_TYPES[m[0]]) || 'application/octet-stream';
+};
+
 async function writeFile(conn, rawPath, bytes, { ifMatch, ifNoneMatch } = {}) {
   const path = safeRelativePath(rawPath);
   if (!path) throw Object.assign(new Error('invalid path'), { status: 400 });
@@ -473,7 +489,7 @@ async function writeFile(conn, rawPath, bytes, { ifMatch, ifNoneMatch } = {}) {
     // #1885: a re-written large read is SAB-backed; a fresh stream per attempt.
     response = await withRetry(() => fetch(davUrl(conn, path), require('./upload-body.cjs').uploadInit(bytes, {
       method: 'PUT',
-      headers: davHeaders(conn, { 'Content-Type': 'application/octet-stream', ...(ifMatch ? { 'If-Match': quoteEtag(ifMatch) } : {}), ...(ifNoneMatch === '*' ? { 'If-None-Match': '*' } : {}) }),
+      headers: davHeaders(conn, { 'Content-Type': putContentType(path), ...(ifMatch ? { 'If-Match': quoteEtag(ifMatch) } : {}), ...(ifNoneMatch === '*' ? { 'If-None-Match': '*' } : {}) }),
       signal: AbortSignal.timeout(60000),
       redirect: 'error',
     })), { once: conditional });
