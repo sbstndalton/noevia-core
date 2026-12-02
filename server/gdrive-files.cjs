@@ -16,6 +16,20 @@ const EXPORTS = {
   'application/vnd.google-apps.presentation': 'text/plain',
 };
 const TEXTUAL = /^(text\/|application\/(json|xml|javascript|x-yaml|yaml|csv|x-sh|sql|toml|markdown))/;
+const TEXTUAL_EXT = /\.(?:md|markdown|txt|csv|json|ya?ml|log|html?)$/i;
+const isOctetOrEmpty = (mime) => !mime || mime === 'application/octet-stream';
+const isTextualFile = (meta) => TEXTUAL.test(meta?.mimeType || '') || (isOctetOrEmpty(meta?.mimeType) && TEXTUAL_EXT.test(meta?.name || ''));
+function decodeOctetStreamText(bytes, truncated, meta) {
+  if (truncated || (meta?.size && Number(meta.size) > MAX_READ)) {
+    throw fail(`${meta.name} exceeds the ${MAX_READ}-byte text verification cap.`);
+  }
+  if (bytes.includes(0)) throw fail(`${meta.name} is binary data and cannot be read as text.`);
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    throw fail(`${meta.name} is binary data and cannot be read as text.`);
+  }
+}
 
 const clean = (v, name, max = 1000) => {
   const s = typeof v === 'string' ? v.trim() : '';
@@ -75,7 +89,7 @@ function driveFiles(drive) {
     async read({ fileId: id }) {
       const meta = await metadata(id);
       const exportAs = EXPORTS[meta.mimeType];
-      if (!exportAs && !TEXTUAL.test(meta.mimeType || '')) throw fail(`${meta.name} is ${meta.mimeType || 'a binary file'}; only text files and Google Docs, Sheets and Slides can be read.`);
+      if (!exportAs && !isTextualFile(meta)) throw fail(`${meta.name} is ${meta.mimeType || 'a binary file'}; only text files and Google Docs, Sheets and Slides can be read.`);
       const url = exportAs
         ? `${api}/files/${encodeURIComponent(meta.id)}/export?mimeType=${encodeURIComponent(exportAs)}`
         : `${api}/files/${encodeURIComponent(meta.id)}?alt=media`;
@@ -84,7 +98,8 @@ function driveFiles(drive) {
       const r = await request(url, exportAs ? {} : { headers: { Range: `bytes=0-${MAX_READ}` } });
       if (!r.ok && r.status !== 206) throw fail(`Google Drive answered ${r.status}.`, 502);
       const { bytes, truncated } = await readCapped(r, MAX_READ);
-      return { meta, text: bytes.toString('utf8'), truncated };
+      const text = !exportAs && isOctetOrEmpty(meta.mimeType) ? decodeOctetStreamText(bytes, truncated, meta) : bytes.toString('utf8');
+      return { meta, text, truncated };
     },
     async create({ name, content, mimeType }) {
       const type = typeof mimeType === 'string' && /^text\/[\w.+-]+$|^application\/json$/.test(mimeType) ? mimeType : 'text/plain';
@@ -102,11 +117,11 @@ function driveFiles(drive) {
     // is not detectable through this API; the window is one request long.)
     async update({ fileId: id, content }, { expectVersion } = {}) {
       const meta = await metadata(id);
-      if (EXPORTS[meta.mimeType] || !TEXTUAL.test(meta.mimeType || '')) throw fail(`${meta.name} is not a plain text file, so noevia will not overwrite it.`);
+      if (EXPORTS[meta.mimeType] || !isTextualFile(meta)) throw fail(`${meta.name} is not a plain text file, so noevia will not overwrite it.`);
       if (expectVersion !== undefined && (meta.version === undefined || String(meta.version) !== String(expectVersion))) {
         throw Object.assign(fail(`${meta.name} changed in Google Drive after it was read in this chat, so it was not overwritten. Nothing was changed. Read it again and make the edit on the current text.`, 409), { code: 'changed' });
       }
-      return call(`${upload}/files/${encodeURIComponent(meta.id)}?uploadType=media&fields=${encodeURIComponent(FIELDS)}`, { method: 'PATCH', headers: { 'Content-Type': `${meta.mimeType}; charset=UTF-8` }, body: typeof content === 'string' ? content : '' });
+      return call(`${upload}/files/${encodeURIComponent(meta.id)}?uploadType=media&fields=${encodeURIComponent(FIELDS)}`, { method: 'PATCH', headers: { 'Content-Type': `${TEXTUAL.test(meta.mimeType || '') ? meta.mimeType : 'text/plain'}; charset=UTF-8` }, body: typeof content === 'string' ? content : '' });
     },
     trash: ({ fileId: id }) => call(`${api}/files/${encodeURIComponent(fileId(id))}?fields=${encodeURIComponent(FIELDS)}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ trashed: true }) }),
   };

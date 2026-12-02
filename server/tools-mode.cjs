@@ -106,6 +106,7 @@ const NEXTCLOUD_APPS = [
 ];
 const FILES_WORDS = 'files?|folders?|director(?:y|ies)|documents?|docs';
 const WIKIPEDIA_RE = /\bwikipedia\b/i;
+const DIARY_RE = /\b(?:diary|dairy|journal|yesterday\s+i|last\s+(?:week|month)\s+i)\b/i;
 const MAX_ADDED = 3;
 // Boxes that hold no user data: Automatic may add them whichever provider answers.
 const PUBLIC_BOXES = new Set(['web-search', 'offline-wikipedia']);
@@ -158,10 +159,11 @@ function automaticBoxesFor(message) {
   }
   // Nextcloud named with no app means its files ("list my Nextcloud top folders"); "my files" too.
   if ((named && (!app || bare(FILES_WORDS).test(text))) || possessive(FILES_WORDS).test(text)) out.push('nextcloud-files');
+  if (DIARY_RE.test(text)) out.push('diary');
   if (WIKIPEDIA_RE.test(text)) out.push('offline-wikipedia');
-  // Beside the user's own Nextcloud data, the web only when asked for by name: "the latest in my notes"
+  // Beside the user's own Nextcloud or Diary data, the web only when asked for by name: "the latest in my diary"
   // must not send note text to a search service.
-  const private_ = out.some((id) => id.startsWith('nextcloud-'));
+  const private_ = out.some((id) => id.startsWith('nextcloud-') || id === 'diary');
   if (private_ ? EXPLICIT_WEB_RE.test(text) : wantsWeb(text)) out.push('web-search');
   return out;
 }
@@ -196,8 +198,8 @@ function automaticAdditions({ message, base = [], boxes, connectorBoxes, isWrite
   // beside a Nextcloud box the message itself asks for (the same rule as automaticBoxesFor: no private text to
   // a search service on a guess).
   // #1702: nor when the turn already carries a Nextcloud box (a project or connector selection).
-  const privateTurn = own.some((id) => id.startsWith('nextcloud-')) || base.some((id) => typeof id === 'string' && id.startsWith('nextcloud-'));
-  const keep = privateTurn ? [] : (Array.isArray(carried) ? carried : []).filter((id) => PUBLIC_BOXES.has(id));
+  const privateTurn = own.some((id) => id.startsWith('nextcloud-') || id === 'diary') || base.some((id) => typeof id === 'string' && (id.startsWith('nextcloud-') || id === 'diary'));
+  const keep = (Array.isArray(carried) ? carried : []).filter((id) => id === 'diary' || (!privateTurn && PUBLIC_BOXES.has(id)));
   for (const id of [...own, ...keep]) {
     if (out.length >= max) break;
     if (have.has(id) || out.includes(id) || !byId.has(id)) continue;
@@ -223,24 +225,37 @@ function carriedPublicBoxes({ history, boxes }) {
   const out = [];
   const add = (id) => { if (PUBLIC_BOXES.has(id) && !out.includes(id)) out.push(id); };
   let users = 0;
+  let diaryUsed = false;
+  let stopPublic = false;
   for (let i = list.length - 1; i >= 0 && users < CARRY_USER_TURNS; i--) {
     const h = list[i];
     if (!h || typeof h !== 'object') continue;
     if (h.role === 'user' && typeof h.content === 'string') {
       users++;
       const ids = automaticBoxesFor(h.content);
-      // #1702: a recent turn about the user's own Nextcloud data: nothing is carried (no note text to a search).
-      if (ids.some((id) => id.startsWith('nextcloud-'))) return [];
-      for (const id of ids) add(id);
+      // #1702: a recent turn about the user's own Nextcloud or Diary data: nothing public is carried (no note text to a search).
+      if (ids.some((id) => id.startsWith('nextcloud-') || id === 'diary')) {
+        stopPublic = true;
+        continue;
+      }
+      if (!stopPublic) for (const id of ids) add(id);
     } else if (h.role === 'tool' || h.role === 'function') {
-      // #1702: a recent private tool result (any tool that is not positively public, writes included): no carry.
-      if (!isPublicToolName(h.name, boxes)) return [];
-      for (const b of Array.isArray(boxes) ? boxes : []) {
-        if (b && (b.tools || []).some((t) => t?.function?.name === h.name)) add(b.id);
+      if (typeof h.name === 'string' && h.name.startsWith('diary_')) {
+        diaryUsed = true;
+        stopPublic = true;
+        continue;
+      }
+      // #1702: a recent private tool result (any tool that is not positively public, writes included): no public carry.
+      if (!isPublicToolName(h.name, boxes)) return diaryUsed ? ['diary'] : [];
+      if (!stopPublic) {
+        for (const b of Array.isArray(boxes) ? boxes : []) {
+          if (b && (b.tools || []).some((t) => t?.function?.name === h.name)) add(b.id);
+        }
       }
     }
   }
-  return out;
+  if (diaryUsed) return ['diary'];
+  return stopPublic ? [] : out;
 }
 
 /**

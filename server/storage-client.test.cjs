@@ -598,3 +598,30 @@ test('#845: hitting the s3 listing cap logs a warning naming the kind and prefix
   await listFiles(s3Conn, '');
   assert.deepEqual(logged, []);
 });
+
+test('Diary C.1: writeFile infers textual Content-Type from extension and keeps octet-stream for unknown', async (t) => {
+  const davConn = { kind: 'webdav', baseUrl: 'https://dav.example.test', username: 'u', secret: 's' };
+  const seen = [];
+  withFetch(t, async (_url, init) => {
+    seen.push(init.headers['Content-Type']);
+    return new Response('', { status: 201, headers: { etag: '"e1"' } });
+  });
+  const cases = [
+    ['Notes/diary.md', 'text/markdown; charset=utf-8'],
+    ['Notes/UPPER.MD', 'text/markdown; charset=utf-8'],
+    ['Notes/a.txt', 'text/plain; charset=utf-8'],
+    ['data/config.json', 'application/json'],
+    ['data/table.csv', 'text/csv; charset=utf-8'],
+    ['data/a.yml', 'application/yaml'],
+    ['data/b.yaml', 'application/yaml'],
+    ['web/index.html', 'text/html; charset=utf-8'],
+    ['web/old.htm', 'text/html; charset=utf-8'],
+    ['bin/a.bin', 'application/octet-stream'],
+    ['Notes/README', 'application/octet-stream'],
+  ];
+  const { writeFile } = require('./storage-client.cjs');
+  for (const [filePath] of cases) {
+    await writeFile(davConn, filePath, Buffer.from('hello'));
+  }
+  assert.deepEqual(seen, cases.map(([, ct]) => ct));
+});

@@ -1340,8 +1340,12 @@ function createChatHandler({
     let routing = await chatToolRouter.select(selectedBoxes, message);
     // Routing ranks and may narrow the rest, but never drops a box this message asked for; the default boxes stay
     // ahead of the additions, as in requestToolboxes.
-    if (routing.routed && automaticAdded.length) {
-      const ids = toolModes.orderWithAdditions([...routing.ids, ...automaticAdded.filter((id) => !routing.ids.includes(id))], automaticAdded, automaticHead);
+    const pinned = [...automaticAdded];
+    if (selectedBoxes.includes('diary') && !pinned.includes('diary') && (toolModes.automaticBoxesFor(message).includes('diary') || (automaticLocal && toolModes.carriedPublicBoxes({ history: mappedHistory, boxes: allToolboxes() }).includes('diary')))) {
+      pinned.push('diary');
+    }
+    if (routing.routed && pinned.length) {
+      const ids = toolModes.orderWithAdditions([...routing.ids, ...pinned.filter((id) => !routing.ids.includes(id))], pinned, automaticHead);
       routing = { ...routing, ids, narrowed: ids.length < selectedBoxes.length };
     }
     // #1550: a write reachable only through a box Automatic added (not the project's, a connector's or this turn's

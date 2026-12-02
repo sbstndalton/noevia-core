@@ -72,3 +72,39 @@ test('drive_read_file still caps a server that ignores Range and returns 200 wit
   assert.equal(truncated, true);
   assert.equal(state.cancelled, true);
 });
+
+test('Diary C.1: drive_read_file decodes application/octet-stream .md with valid UTF-8 as text', async () => {
+  const files = driveFiles({
+    api: 'https://drive.example/v3', upload: 'https://drive.example/upload',
+    call: async () => ({ id: 'f-md', name: 'entry.md', mimeType: 'application/octet-stream', size: '20' }),
+    request: async () => new Response(Buffer.from('# Diary\nCaf\u00e9', 'utf8'), { status: 200 }),
+  });
+  const { text, truncated } = await files.read({ fileId: 'f-md' });
+  assert.equal(text, '# Diary\nCaf\u00e9');
+  assert.equal(truncated, false);
+});
+
+test('Diary C.1: drive_read_file rejects application/octet-stream .md with NUL bytes, invalid UTF-8, or over cap', async () => {
+  const readWith = (meta, body) => driveFiles({
+    api: 'https://drive.example/v3', upload: 'https://drive.example/upload',
+    call: async () => meta,
+    request: async () => new Response(body, { status: 200 }),
+  }).read({ fileId: meta.id });
+
+  await assert.rejects(
+    () => readWith({ id: 'f-nul', name: 'entry.md', mimeType: 'application/octet-stream' }, Buffer.from([0x61, 0x00, 0x62])),
+    /binary data/,
+  );
+  await assert.rejects(
+    () => readWith({ id: 'f-bad', name: 'entry.md', mimeType: 'application/octet-stream' }, Buffer.from([0xff, 0xfe, 0xfd])),
+    /binary data/,
+  );
+  await assert.rejects(
+    () => readWith({ id: 'f-big', name: 'entry.md', mimeType: 'application/octet-stream', size: String(64 * 1024 + 1) }, Buffer.alloc(64 * 1024 + 1, 'a')),
+    /cap/,
+  );
+  await assert.rejects(
+    () => readWith({ id: 'f-bin', name: 'image.png', mimeType: 'application/octet-stream' }, Buffer.from('not text')),
+    /binary|only text files/,
+  );
+});
