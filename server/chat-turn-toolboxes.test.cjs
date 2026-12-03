@@ -106,3 +106,18 @@ test('the "Using:" scope marks every in-app box the server ships, MCP-backed or 
   for (const box of shipped) assert.equal(byId[box.id].inApp, true, `tools_scope ${box.id} (source ${box.source})`);
   assert.equal(byId['their-box'].inApp, false);
 });
+
+test('a chip that adds a box names it in the "Using:" scope; a chip for a box the project has names nothing (noevia-web#284)', async (t) => {
+  const boxes = [
+    { id: 'core', label: 'Core', source: 'builtin', tools: BOXES[0].tools },
+    { id: 'web-search', label: 'Web search', source: 'mcp', tools: BOXES[1].tools },
+  ];
+  const added = await run(t, { turnToolboxes: ['web-search'], boxes });
+  const scope = added.events.find((e) => e.type === 'tools_scope');
+  assert.equal(scope.text, 'Core, Web search');
+  assert.deepEqual(scope.boxes.map((b) => b.id), ['core', 'web-search']);
+  const already = await run(t, { turnToolboxes: ['web-search'], projectToolboxes: ['core', 'web-search'], boxes });
+  const none = already.events.find((e) => e.type === 'tools_scope');
+  assert.equal(none.text, '');
+  assert.equal('boxes' in none, false);
+});
