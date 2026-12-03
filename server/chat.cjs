@@ -1695,8 +1695,10 @@ function createChatHandler({
     // `boxes` carries the stable ids next to the joined English text (#624), so the client words
     // the list in the interface language; `text` stays for clients that only read the string.
     const boxInfo = (id) => { const b = allToolboxes().find((x) => x.id === id); return { id, label: b?.label || id, inApp: isInAppBox(b) }; };
-    // An Automatic turn that added boxes (#1550) says so too, so the reply shows which tools it was given.
-    const scopeIds = routing.narrowed ? routing.ids : automaticAdded.length ? (routing.routed ? routing.ids : selectedBoxes) : null;
+    // An Automatic turn that added boxes (#1550) says so too, so the reply shows which tools it was given; so does a turn
+    // whose composer chips (body.turnToolboxes) added a box neither the project nor Automatic carried (noevia-web#284).
+    const chipAdded = Array.isArray(body.turnToolboxes) && (() => { const base = require('./toolboxes-permitted.cjs').selectedToolboxIds({ project, defaultToolboxes: DEFAULT_TOOLBOXES, connectorBoxes: CONNECTOR_BOXES, connected: connectedBoxes(chatUser) }); return selectedBoxes.some((id) => !base.includes(id) && !automaticAdded.includes(id) && body.turnToolboxes.includes(id)); })();
+    const scopeIds = routing.narrowed ? routing.ids : (automaticAdded.length || chipAdded) ? (routing.routed ? routing.ids : selectedBoxes) : null;
     send({ type: 'tools_scope', text: scopeIds ? scopeIds.map(boxLabel).join(', ') : '', ...(scopeIds ? { boxes: scopeIds.map(boxInfo) } : {}) });
     if (pinnedSkill) send({ type: 'skills_scope', text: pinnedSkill.record.name });
     else if (autoSkills.length) send({ type: 'skills_scope', text: autoSkills.map((s) => s.name).join(', ') });
