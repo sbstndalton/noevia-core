@@ -1952,3 +1952,151 @@ test('row 53: the prepared frame carries route.source, and an unknown one reads 
   for (const s of ['decision_model', 'decision_model_unavailable', 'decision_model_timeout', 'manual', 'role_pin', 'default']) assert.deepEqual(f(s), { source: s });
   for (const bad of [undefined, 'x', 7, null]) assert.deepEqual(f(bad), { source: 'default' });
 });
+
+// ── #844 PR-C: external rows and cloud routes for a front naming `providers` and `egress-gate-v1` ──────────────────
+const EGRESS_BASE = { chatIdNotText: false, deleted: false, diary: false, compactOnly: false, providerId: 'qa-external', defaultProviderId: 'default',
+  machine: false, external: true, chatgpt: false, routeTarget: false, routeCloud: false, authorized: true, attachedImages: 0, retrievedImages: false,
+  messages: [{ role: 'user', content: 'x' }], provenance: false, framingReasoner: false, narrowed: false, gate: false, supervision: false, injected: false, pageSave: false };
+const EGRESS_CLOUD = { ...EGRESS_BASE, providerId: 'qa-cloud', routeTarget: true, routeCloud: true };
+const QA_EGRESS_ROWS = { 'qa-external': { id: 'qa-external', label: 'QA External', baseUrl: 'https://qa-external.invalid/v1', external: true },
+  'qa-cloud': { id: 'qa-cloud', label: 'QA Cloud', baseUrl: 'https://qa-cloud.invalid/v1', shared: true } };
+const qaEgressProvider = (id) => structuredClone(QA_EGRESS_ROWS[id] || { id: 'default', baseUrl: 'http://qa-engine.invalid', label: 'QA engine' });
+// The routing-modes seams (index.cjs routingModes) for an Automatic turn in `mode`, with a synthetic cloud row.
+const qaRoutingDeps = (mode, verdict = { flagged: false }) => ({
+  autoRoles: () => ({ fast: 'qa-model', smart: 'qa-model' }), getProvider: qaEgressProvider,
+  routingModes: { enabled: () => true, settings: () => ({ mode, whenSensitive: 'local', cloud: { providerId: 'qa-cloud', fast: 'qa-cloud-fast', smart: 'qa-cloud-smart', code: '' } }),
+    sensitivity: async () => verdict, chunkChars: () => 1000, maxChunks: () => 1, log() {}, awaitChoice: async () => ({ choice: 'local' }), setChatFlags() {} },
+});
+const EGRESS_CAPS = ['providers', 'egress-gate-v1'];
+const prepared = (out) => out.events.find((e) => e.type === 'prepared') || null;
+
+test('egress row handed off only with both caps', async (t) => {
+  assert.equal(native.EGRESS_CAP, 'egress-gate-v1');
+  for (const facts of [EGRESS_BASE, EGRESS_CLOUD]) {
+    // Neither, one or the other cap: as before (the row, then its key).
+    for (const caps of [{}, { providers: true }, { egressGate: true }, { providers: 'yes', egressGate: true }, { providers: true, egressGate: 1 }]) {
+      const t1 = { ...facts, ...caps };
+      assert.equal(native.egressRow(t1), false, JSON.stringify(caps));
+      assert.equal(native.frontRow(t1), false);
+      assert.equal(native.refusal(t1), 'provider', JSON.stringify(caps));
+    }
+    // Both: the row and its key are the front's.
+    const both = { ...facts, providers: true, egressGate: true };
+    assert.equal(native.egressRow(both), true);
+    assert.equal(native.plainProviderRow(both), false, 'not a plain row');
+    assert.equal(native.frontRow(both), true);
+    assert.equal(native.refusal(both), null);
+    // Every other reason still keeps it here.
+    assert.equal(native.refusal({ ...both, diary: true }), 'diary');
+    assert.equal(native.refusal({ ...both, provenance: true }), 'provenance');
+  }
+  // Never the default row, never a route target that is not a cloud route with its row, never a row that is not external.
+  const both = { ...EGRESS_BASE, providers: true, egressGate: true };
+  for (const change of [{ providerId: 'default' }, { routeTarget: true }, { routeTarget: true, routeCloud: 'yes' }, { external: false }]) {
+    assert.equal(native.egressRow({ ...both, ...change }), false, JSON.stringify(change));
+  }
+  assert.equal(native.egressRow(null), false);
+
+  // Through handleChat: an external row's turn hands off only to a front naming both, with its egress facts.
+  const project = { routing: 'manual', provider: 'qa-external' };
+  const deps = { getProvider: qaEgressProvider };
+  const plain = await runTurn(t, { frames: answer, project, deps });
+  assert.ok(plain.requests.length > 0);
+  for (const caps of [['providers'], ['egress-gate-v1']]) {
+    const kept = await runTurn(t, { requested: true, caps, frames: answer, project, deps });
+    assert.equal(prepared(kept), null, caps.join());
+    assert.deepEqual(stable(kept.events), stable(plain.events), 'exactly as without the request');
+  }
+  const handed = await runTurn(t, { requested: true, caps: EGRESS_CAPS, frames: answer, project, deps });
+  assert.equal(handed.requests.length, 0);
+  const f = prepared(handed);
+  assert.ok(f);
+  assert.equal(f.provider.id, 'qa-external');
+  assert.equal(JSON.stringify(f).includes('apiKey'), false);
+  assert.deepEqual(Object.keys(f.egress), ['routeCloud', 'hybridUngranted', 'privateStripped', 'privateTools', 'publicTools']);
+  assert.equal(f.egress.routeCloud, false);
+  assert.equal(f.egress.hybridUngranted, false);
+  assert.equal(f.egress.privateStripped, false);
+  assert.ok(f.egress.privateTools.includes('read_project_file'));
+});
+
+test('machine and chatgpt never lifted', () => {
+  for (const facts of [EGRESS_BASE, EGRESS_CLOUD]) {
+    const both = { ...facts, providers: true, egressGate: true };
+    for (const change of [{ machine: true }, { chatgpt: true }, { machine: true, chatgpt: true }]) {
+      const t1 = { ...both, ...change };
+      assert.equal(native.egressRow(t1), false, JSON.stringify(change));
+      assert.equal(native.frontRow(t1), false, JSON.stringify(change));
+      assert.equal(native.refusal(t1), 'provider', JSON.stringify(change));
+    }
+  }
+  // The sign-in row stays held by core's own lock, whatever the front names.
+  const signin = { ...EGRESS_BASE, providerId: 'qa-signin', chatgpt: true, providers: true, egressGate: true, signin: true, signinSwitch: true };
+  assert.equal(native.SIGNIN_EGRESS_AT_BRIDGE, false);
+  assert.equal(native.frontRow(signin), false);
+  assert.equal(native.refusal(signin), 'provider');
+});
+
+test('frame carries egress for cloud route', async (t) => {
+  // A granted cloud route (mode cloud): the cloud row is the front's, the frame names the route and chat.cjs's names.
+  const project = { routing: 'auto' };
+  const kept = await runTurn(t, { requested: true, caps: ['providers'], frames: answer, project, deps: qaRoutingDeps('cloud') });
+  assert.equal(prepared(kept), null, 'a cloud route stays here without the egress cap');
+  const handed = await runTurn(t, { requested: true, caps: EGRESS_CAPS, frames: answer, project, deps: qaRoutingDeps('cloud') });
+  assert.equal(handed.requests.length, 0);
+  const f = prepared(handed);
+  assert.ok(f);
+  assert.equal(f.provider.id, 'qa-cloud');
+  assert.equal(JSON.stringify(f).includes('apiKey'), false);
+  assert.equal(f.egress.routeCloud, true);
+  assert.equal(f.egress.hybridUngranted, false);
+  assert.equal(f.egress.privateStripped, false);
+  const { privateTools, publicTools } = f.egress;
+  assert.ok(privateTools.includes('read_project_file'));
+  assert.ok(privateTools.every((n) => typeof n === 'string' && !publicTools.includes(n)), 'never both');
+  // Every offered tool is classified by the same rules as chat.cjs (toolModes over allToolboxes()).
+  const toolModes = require('./tools-mode.cjs');
+  for (const name of f.tools.map((x) => x.function.name)) {
+    if (toolModes.PRIVATE_CORE_TOOLS.has(name)) assert.ok(privateTools.includes(name), name);
+  }
+  // An ungranted hybrid route on a project with files: the private boxes and the project reader are taken off.
+  const hybrid = await runTurn(t, { requested: true, caps: EGRESS_CAPS, frames: answer, project: { routing: 'auto', files: [{ name: 'qa-notes.txt', content: 'QA notes.' }] },
+    deps: qaRoutingDeps('hybrid') });
+  const h = prepared(hybrid);
+  assert.ok(h);
+  assert.deepEqual([h.egress.routeCloud, h.egress.hybridUngranted, h.egress.privateStripped], [true, true, true]);
+  assert.equal(h.tools.some((x) => x.function.name === 'read_project_file'), false);
+
+  // The frame's egress is exactly typed; absent unless given.
+  const turn = { startedAt: 1, model: 'qa-model', effort: 'default', providerId: 'qa-cloud', providerLabel: 'QA Cloud', upstreamUrl: 'https://qa-cloud.invalid/v1/chat/completions',
+    limitScope: 'qa', messages: [], tools: [], routes: [], writes: [], public: [], automaticOnlyWrites: [], chatId: 'qa-chat', contextId: 'qa-chat', chatKey: 'qa-chat',
+    title: { chatId: 'qa-chat', listId: null, firstMessage: 'QA', firstReply: '', enabled: false }, message: 'QA', streamIdleMs: 0 };
+  assert.equal('egress' in native.preparedTurn(turn), false);
+  assert.equal('egress' in native.preparedTurn({ ...turn, egress: null }), false);
+  assert.deepEqual(native.preparedTurn({ ...turn, egress: { routeCloud: 'yes', hybridUngranted: true, privateStripped: 1, privateTools: ['a', 2, null], publicTools: 'b' } }).egress,
+    { routeCloud: false, hybridUngranted: false, privateStripped: false, privateTools: ['a'], publicTools: [] });
+});
+
+test('routeTargetKept unchanged for local', async (t) => {
+  const named = new Set([...EGRESS_CAPS, 'routed-local']);
+  const local = { route: 'local', reason: 'mode', row: null };
+  // The egress cap changes nothing for a local route: only routed-local lifts it.
+  assert.equal(native.routeTargetKept(local, new Set(EGRESS_CAPS)), true);
+  assert.equal(native.routeTargetKept(local, named), false);
+  assert.equal(native.routeTargetKept({ route: 'local', reason: 'mode', row: { id: 'qa-cloud' } }, named), true);
+  assert.equal(native.routeTargetKept({ route: 'cloud', reason: 'mode', row: { id: 'qa-cloud' } }, named), true, 'a cloud route stays a route target');
+  // A kept local route is not an egress row.
+  const keptLocal = { ...EGRESS_BASE, providerId: 'default', external: false, routeTarget: true, routeCloud: false, authorized: false, providers: true, egressGate: true };
+  assert.equal(native.egressRow(keptLocal), false);
+  assert.equal(native.refusal(keptLocal), 'provider');
+  // Through handleChat: a hybrid route kept local hands off as before (routed-local), with no egress facts.
+  const deps = qaRoutingDeps('hybrid', { flagged: true, flag: 'router' });
+  const project = { routing: 'auto' };
+  const withoutLocal = await runTurn(t, { requested: true, caps: EGRESS_CAPS, frames: answer, project, deps });
+  assert.equal(prepared(withoutLocal), null);
+  const handed = await runTurn(t, { requested: true, caps: [...EGRESS_CAPS, 'routed-local'], frames: answer, project, deps });
+  const f = prepared(handed);
+  assert.ok(f);
+  assert.equal(f.provider.id, 'default');
+  assert.equal('egress' in f, false);
+});
