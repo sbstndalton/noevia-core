@@ -1775,6 +1775,8 @@ function createChatHandler({
           providers: handoffCaps.has('providers'),
           // #844 PR-C: an external row or a cloud route's row is the front's when it also names the egress gate (egressRow).
           egressGate: handoffCaps.has(native.EGRESS_CAP), routeCloud: routeTarget?.route === 'cloud' && !!routeTarget.row,
+          // noevia-core#443: and only with the turn-fence token, by which the execute bridge finds the turn's rules.
+          turnFenceCap: handoffCaps.has(native.TURN_FENCE_CAP),
           hybridUngranted: cloudUngranted(), privateStripped: privateStripped === true,
           // noevia-rs#922 F2: whether this row is the one the account routes to the cloud (a manual pick of it stays here,
           // native.egressRow). Read whatever the flag says, as the front reads it; a read that throws counts as that row.
@@ -1873,9 +1875,10 @@ function createChatHandler({
         try { text = JSON.stringify(frame); } catch { text = null; }
         if (native.reservedText(text)) { why = text === null ? 'refusal-input' : 'reserved-text'; frame = null; }
         else if (native.frameTooLarge(text)) { why = 'frame-size'; frame = null; }
-        // noevia-core#443: the execute bridge runs this turn's per-call rules itself (native.egressTurns); a turn it could
-        // not note stays here. Any other handed-off turn lets go of the chat's earlier entry.
-        else if (!native.egressTurns.note(authn?.user?.id, chatId || spaceId || null, frame.egress ? { provider, facts: frame.egress } : null)) { why = 'egress-turns'; frame = null; }
+        // noevia-core#443: the execute bridge runs this turn's per-call rules itself (native.egressTurns, by its
+        // turn-fence token); a turn it could not note stays here. Another turn's record is never touched.
+        else if (!native.egressTurns.note(authn?.user?.id, chatId || spaceId || null, frame.chat?.turnFence ?? null,
+          frame.egress ? { provider, facts: frame.egress } : null)) { why = 'egress-turns'; frame = null; }
       }
       // The turn stays here after all: its journal is fed and finished here, as without the hand-off.
       if (!frame && diaryJournal) { journals.release(diaryJournal); diaryJournal = null; }

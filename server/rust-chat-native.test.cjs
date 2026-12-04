@@ -1969,7 +1969,8 @@ const qaRoutingDeps = (mode, verdict = { flagged: false }) => ({
   routingModes: { enabled: () => true, settings: () => ({ mode, whenSensitive: 'local', cloud: { providerId: 'qa-cloud', fast: 'qa-cloud-fast', smart: 'qa-cloud-smart', code: '' } }),
     sensitivity: async () => verdict, chunkChars: () => 1000, maxChunks: () => 1, log() {}, awaitChoice: async () => ({ choice: 'local' }), setChatFlags() {} },
 });
-const EGRESS_CAPS = ['providers', 'egress-gate-v1'];
+// noevia-core#443: an egress row's turn also needs the turn-fence token (egressRow `turnFenceCap`).
+const EGRESS_CAPS = ['providers', 'egress-gate-v1', 'turn-fence'];
 const prepared = (out) => out.events.find((e) => e.type === 'prepared') || null;
 
 test('egress row handed off only with both caps', async (t) => {
@@ -1977,13 +1978,13 @@ test('egress row handed off only with both caps', async (t) => {
   for (const facts of [EGRESS_BASE, EGRESS_CLOUD]) {
     // Neither, one or the other cap: as before (the row, then its key).
     for (const caps of [{}, { providers: true }, { egressGate: true }, { providers: 'yes', egressGate: true }, { providers: true, egressGate: 1 }]) {
-      const t1 = { ...facts, ...caps };
+      const t1 = { ...facts, turnFenceCap: true, ...caps };
       assert.equal(native.egressRow(t1), false, JSON.stringify(caps));
       assert.equal(native.frontRow(t1), false);
       assert.equal(native.refusal(t1), 'provider', JSON.stringify(caps));
     }
     // Both: the row and its key are the front's.
-    const both = { ...facts, providers: true, egressGate: true };
+    const both = { ...facts, providers: true, egressGate: true, turnFenceCap: true };
     assert.equal(native.egressRow(both), true);
     assert.equal(native.plainProviderRow(both), false, 'not a plain row');
     assert.equal(native.frontRow(both), true);
@@ -1993,7 +1994,7 @@ test('egress row handed off only with both caps', async (t) => {
     assert.equal(native.refusal({ ...both, provenance: true }), 'provenance');
   }
   // Never the default row, never a route target that is not a cloud route with its row, never a row that is not external.
-  const both = { ...EGRESS_BASE, providers: true, egressGate: true };
+  const both = { ...EGRESS_BASE, providers: true, egressGate: true, turnFenceCap: true };
   for (const change of [{ providerId: 'default' }, { routeTarget: true }, { routeTarget: true, routeCloud: 'yes' }, { external: false }]) {
     assert.equal(native.egressRow({ ...both, ...change }), false, JSON.stringify(change));
   }
@@ -2024,7 +2025,7 @@ test('egress row handed off only with both caps', async (t) => {
 
 test('machine and chatgpt never lifted', () => {
   for (const facts of [EGRESS_BASE, EGRESS_CLOUD]) {
-    const both = { ...facts, providers: true, egressGate: true };
+    const both = { ...facts, providers: true, egressGate: true, turnFenceCap: true };
     for (const change of [{ machine: true }, { chatgpt: true }, { machine: true, chatgpt: true }]) {
       const t1 = { ...both, ...change };
       assert.equal(native.egressRow(t1), false, JSON.stringify(change));
@@ -2033,7 +2034,7 @@ test('machine and chatgpt never lifted', () => {
     }
   }
   // The sign-in row stays held by core's own lock, whatever the front names.
-  const signin = { ...EGRESS_BASE, providerId: 'qa-signin', chatgpt: true, providers: true, egressGate: true, signin: true, signinSwitch: true };
+  const signin = { ...EGRESS_BASE, providerId: 'qa-signin', chatgpt: true, providers: true, egressGate: true, turnFenceCap: true, signin: true, signinSwitch: true };
   assert.equal(native.SIGNIN_EGRESS_AT_BRIDGE, false);
   assert.equal(native.frontRow(signin), false);
   assert.equal(native.refusal(signin), 'provider');
@@ -2088,7 +2089,7 @@ test('routeTargetKept unchanged for local', async (t) => {
   assert.equal(native.routeTargetKept({ route: 'local', reason: 'mode', row: { id: 'qa-cloud' } }, named), true);
   assert.equal(native.routeTargetKept({ route: 'cloud', reason: 'mode', row: { id: 'qa-cloud' } }, named), true, 'a cloud route stays a route target');
   // A kept local route is not an egress row.
-  const keptLocal = { ...EGRESS_BASE, providerId: 'default', external: false, routeTarget: true, routeCloud: false, authorized: false, providers: true, egressGate: true };
+  const keptLocal = { ...EGRESS_BASE, providerId: 'default', external: false, routeTarget: true, routeCloud: false, authorized: false, providers: true, egressGate: true, turnFenceCap: true };
   assert.equal(native.egressRow(keptLocal), false);
   assert.equal(native.refusal(keptLocal), 'provider');
   // Through handleChat: a hybrid route kept local hands off as before (routed-local), with no egress facts.
@@ -2107,6 +2108,13 @@ test('routeTargetKept unchanged for local', async (t) => {
 const PRIVATE_REFUSAL = (name) => `ERROR: ${name} reads private data and is not available while this chat answers through a cloud model. It was not run. Do not retry it; tell the user they can switch this chat to a local model.`;
 const qaCall = (name, extra = {}) => ({ user: 'qa-user', projectId: 'qa-project', name, args: '{}', allowed: [name], routes: [], chatKey: 'qa-chat-1', exchangeKey: 'qa-x', ...extra });
 
+// The turn-fence token a handed-off turn's frame carries (chat.turnFence), and a call naming it.
+const tokenOf = (out) => prepared(out)?.chat?.turnFence || null;
+const fenced = (token, chat = 'qa-chat-1') => ({ turnFence: { chat, token } });
+// A call naming its turn's fence runs only in a workspace whose chat is not deleted (noevia-rs#566): a real, empty one.
+const QA_EGRESS_WS = { userId: 'qa-user', revoked: false, dir: fs.mkdtempSync(path.join(os.tmpdir(), 'qa-egress-turns-')) };
+const egressBridge = (overrides = {}) => bridge({ egressTurns: native.egressTurns, currentWorkspace: () => QA_EGRESS_WS, ...overrides });
+
 test('bridged private tool refused on an ungranted cloud route even when the front lets it through (#443)', async (t) => {
   // An ungranted hybrid cloud route hands off to a front naming the egress gate (as 'frame carries egress for cloud route').
   const hybrid = await runTurn(t, { requested: true, caps: EGRESS_CAPS, frames: answer, project: { routing: 'auto', files: [{ name: 'qa-notes.txt', content: 'QA notes.' }] },
@@ -2114,33 +2122,34 @@ test('bridged private tool refused on an ungranted cloud route even when the fro
   const f = prepared(hybrid);
   assert.ok(f);
   assert.deepEqual([f.egress.routeCloud, f.egress.hybridUngranted], [true, true]);
+  const token = tokenOf(hybrid);
+  assert.match(token, /^[0-9a-f]{32}$/);
   // The front sends the private reads anyway (its own gate let them through): the core bridge refuses them, runs nothing,
   // counts nothing, and audits as chat.cjs does.
   const audits = [];
-  const { call, calls } = bridge({ egressTurns: native.egressTurns, audit: (...a) => audits.push(a) });
+  const { call, calls } = egressBridge({ audit: (...a) => audits.push(a) });
   for (const name of ['read_project_file', 'drive_read_file']) {
-    assert.deepEqual((await call(native.EXECUTE_PATH, qaCall(name))).body, { text: PRIVATE_REFUSAL(name), failed: false, notRun: true }, name);
+    assert.deepEqual((await call(native.EXECUTE_PATH, qaCall(name, fenced(token)))).body, { text: PRIVATE_REFUSAL(name), failed: false, notRun: true }, name);
+  }
+  // The token finds the turn whatever chat key the call names (a wrong or missing chatKey misses nothing).
+  for (const chatKey of ['qa-chat-2', null]) {
+    assert.deepEqual((await call(native.EXECUTE_PATH, qaCall('read_project_file', { chatKey, ...fenced(token) }))).body.notRun, true, String(chatKey));
   }
   assert.equal(calls.some((c) => c[0] === 'execute' || c[0] === 'recordToolUse'), false, 'nothing ran, nothing counted');
-  assert.deepEqual(audits, ['read_project_file', 'drive_read_file'].map((tool) => ['tool.denied', 'qa-user', 'qa-user', { tool, reason: 'external-provider-diary' }]));
+  assert.deepEqual(audits, ['read_project_file', 'drive_read_file', 'read_project_file', 'read_project_file'].map((tool) => ['tool.denied', 'qa-user', 'qa-user', { tool, reason: 'external-provider-diary' }]));
   // A public tool still runs on that route; another chat's or another user's call is not that turn's.
-  assert.deepEqual((await call(native.EXECUTE_PATH, qaCall('web_search'))).body, { text: 'QA web_search result', failed: false });
+  assert.deepEqual((await call(native.EXECUTE_PATH, qaCall('web_search', fenced(token)))).body, { text: 'QA web_search result', failed: false });
   assert.deepEqual((await call(native.EXECUTE_PATH, qaCall('read_project_file', { chatKey: 'qa-chat-2' }))).body, { text: 'QA read_project_file result', failed: false });
   assert.deepEqual((await call(native.EXECUTE_PATH, qaCall('read_project_file', { user: 'qa-other' }))).body, { text: 'QA read_project_file result', failed: false });
   // A grant handle named by a refused call is spent all the same, and its grant is never redeemed.
   let redeemed = 0;
-  const granted = bridge({ egressTurns: native.egressTurns, currentWorkspace: () => ({ userId: 'qa-user', revoked: false }), chatWideApproved: async () => ({ ticket: 'qa-ticket', epoch: 1 }), redeemChatGrant: async () => { redeemed += 1; return null; } });
+  const granted = egressBridge({ chatWideApproved: async () => ({ ticket: 'qa-ticket', epoch: 1 }), redeemChatGrant: async () => { redeemed += 1; return null; } });
   const g = await granted.call(native.GRANT_PATH, { user: 'qa-user', chat: 'qa-chat-1', scope: 'qa-scope', binding: { qa: 1 }, exchangeKey: 'qa-x' });
   assert.equal(g.body.granted, true);
   const grant = { handle: g.body.handle, chat: 'qa-chat-1', scope: 'qa-scope', binding: { qa: 1 } };
-  assert.equal((await granted.call(native.EXECUTE_PATH, qaCall('drive_read_file', { grant }))).body.notRun, true);
-  assert.deepEqual((await granted.call(native.EXECUTE_PATH, qaCall('drive_read_file', { grant }))).body, { redeem: 'refused' });
+  assert.equal((await granted.call(native.EXECUTE_PATH, qaCall('drive_read_file', { grant, ...fenced(token) }))).body.notRun, true);
+  assert.deepEqual((await granted.call(native.EXECUTE_PATH, qaCall('drive_read_file', { grant, ...fenced(token) }))).body, { redeem: 'refused' });
   assert.equal(redeemed, 0);
-  // The chat's next handed-off turn (the local default row) lets go of it: the same call runs again.
-  const local = await runTurn(t, { requested: true, frames: answer });
-  assert.ok(prepared(local));
-  assert.equal('egress' in prepared(local), false);
-  assert.deepEqual((await call(native.EXECUTE_PATH, qaCall('read_project_file'))).body, { text: 'QA read_project_file result', failed: false });
 });
 
 test('bridged Diary and storage calls of a handed-off external row are refused at the core bridge (#443, #452 Rule 4)', async (t) => {
@@ -2148,59 +2157,151 @@ test('bridged Diary and storage calls of a handed-off external row are refused a
   const f = prepared(handed);
   assert.ok(f);
   assert.equal(f.egress.routeCloud, false);
+  const token = tokenOf(handed);
   const audits = [];
-  const { call, calls } = bridge({ egressTurns: native.egressTurns, audit: (...a) => audits.push(a) });
+  const { call, calls } = egressBridge({ audit: (...a) => audits.push(a) });
   // A Diary tool never runs for an external row.
-  const diary = (await call(native.EXECUTE_PATH, qaCall('diary_search', { args: '{"query":"QA"}' }))).body;
+  const diary = (await call(native.EXECUTE_PATH, qaCall('diary_search', { args: '{"query":"QA"}', ...fenced(token) }))).body;
   assert.equal(diary.notRun, true);
   assert.match(diary.text, /^ERROR: diary_search is not available with QA External: Diary content is never sent to an external provider/);
   // Storage with no connection to check the Diary folder against is closed to an external row (fail closed).
-  const storage = (await call(native.EXECUTE_PATH, qaCall('nc_webdav_read_file', { args: '{"path":"/QA/notes.txt"}' }))).body;
+  const storage = (await call(native.EXECUTE_PATH, qaCall('nc_webdav_read_file', { args: '{"path":"/QA/notes.txt"}', ...fenced(token) }))).body;
   assert.equal(storage.notRun, true);
   assert.match(storage.text, /^ERROR: nc_webdav_read_file /);
   assert.equal(calls.some((c) => c[0] === 'execute'), false);
   assert.equal(audits.length, 2);
   // Not a cloud route: a private-data tool that is neither a Diary nor a storage tool runs, as in chat.cjs.
-  assert.deepEqual((await call(native.EXECUTE_PATH, qaCall('drive_read_file'))).body, { text: 'QA drive_read_file result', failed: false });
-  // The rule is the same function chat.cjs calls: a local row's turn is never noted, so nothing is refused for it.
-  const local = await runTurn(t, { requested: true, frames: answer });
-  assert.ok(prepared(local));
-  assert.equal((await call(native.EXECUTE_PATH, qaCall('diary_search', { args: '{"query":"QA"}' }))).body.notRun, undefined);
+  assert.deepEqual((await call(native.EXECUTE_PATH, qaCall('drive_read_file', fenced(token)))).body, { text: 'QA drive_read_file result', failed: false });
 });
 
-test('egress turns table: noted per user and chat, bounded, and a turn it cannot note stays in Node (#443)', async (t) => {
+test('egress turn A keeps its record and refusals after local turn B of the same chat is handed off (#443 Finding 1)', async (t) => {
+  // Turn A: an ungranted cloud route (egress) in qa-chat-1. Turn B: the local default row, same chat, started after A.
+  const a = await runTurn(t, { requested: true, caps: EGRESS_CAPS, frames: answer, project: { routing: 'auto', files: [{ name: 'qa-notes.txt', content: 'QA notes.' }] },
+    deps: qaRoutingDeps('hybrid') });
+  assert.deepEqual([prepared(a)?.egress?.routeCloud, prepared(a)?.egress?.hybridUngranted], [true, true]);
+  const tokenA = tokenOf(a);
+  const b = await runTurn(t, { requested: true, caps: EGRESS_CAPS, frames: answer });
+  assert.ok(prepared(b), 'B is handed off');
+  assert.equal('egress' in prepared(b), false, 'B is not an egress turn');
+  const tokenB = tokenOf(b);
+  assert.ok(tokenA && tokenB && tokenA !== tokenB);
+  // A's record survived B's handoff, unchanged.
+  const recA = native.egressTurns.find('qa-user', tokenA);
+  assert.ok(recA?.egress, "A's record survives B's handoff");
+  assert.deepEqual([recA.egress.facts.routeCloud, recA.egress.facts.hybridUngranted], [true, true]);
+  assert.equal(native.egressTurns.find('qa-user', tokenB)?.egress, null, 'B is noted as a turn of the chat, with no rules');
+  // A, still running in rs, asks for a private tool and a Diary-folder storage read: both refused at the bridge.
+  const audits = [];
+  const { call, calls } = egressBridge({ audit: (...x) => audits.push(x) });
+  assert.deepEqual((await call(native.EXECUTE_PATH, qaCall('read_project_file', fenced(tokenA)))).body, { text: PRIVATE_REFUSAL('read_project_file'), failed: false, notRun: true });
+  const dav = (await call(native.EXECUTE_PATH, qaCall('nc_webdav_read_file', { args: '{"path":"/Diary/2026-12-01.md"}', ...fenced(tokenA) }))).body;
+  assert.equal(dav.notRun, true);
+  assert.match(dav.text, /^ERROR: nc_webdav_read_file /);
+  assert.equal(calls.some((c) => c[0] === 'execute'), false, 'nothing of A ran');
+  assert.equal(audits.length, 2);
+  // B's own call, with B's token, runs: B's turn is local.
+  assert.deepEqual((await call(native.EXECUTE_PATH, qaCall('read_project_file', fenced(tokenB)))).body, { text: 'QA read_project_file result', failed: false });
+});
+
+test('a call of a chat with a live egress turn and a missing or unknown turnFence token is refused (#443 Finding 1)', async (t) => {
+  const a = await runTurn(t, { requested: true, caps: EGRESS_CAPS, frames: answer, project: { routing: 'manual', provider: 'qa-external' }, deps: { getProvider: qaEgressProvider } });
+  const tokenA = tokenOf(a);
+  assert.ok(native.egressTurns.find('qa-user', tokenA)?.egress);
+  assert.equal(native.egressTurns.live('qa-user', 'qa-chat-1'), true);
+  const audits = [];
+  const { call, calls } = egressBridge({ audit: (...x) => audits.push(x) });
+  const unknown = 'f'.repeat(32);
+  // Even a public tool: with no turn noted for the call, no rule can be checked, so it runs nothing.
+  for (const extra of [{}, fenced(unknown), { chatKey: null, ...fenced(unknown) }]) {
+    const r = (await call(native.EXECUTE_PATH, qaCall('web_search', extra))).body;
+    assert.equal(r.notRun, true, JSON.stringify(extra));
+    assert.equal(r.text, native.egressTurnUnknown('web_search'));
+  }
+  assert.equal(calls.some((c) => c[0] === 'execute' || c[0] === 'recordToolUse'), false);
+  assert.deepEqual(audits, [0, 1, 2].map(() => ['tool.denied', 'qa-user', 'qa-user', { tool: 'web_search', reason: 'external-provider-diary' }]));
+  // Another user's call, and a chat with no live egress turn, are not refused for it; A's token is not another user's.
+  assert.equal(native.egressTurns.find('qa-other', tokenA), null);
+  assert.equal((await call(native.EXECUTE_PATH, qaCall('web_search', { user: 'qa-other' }))).body.text, 'QA web_search result');
+  assert.equal((await call(native.EXECUTE_PATH, qaCall('web_search', { chatKey: 'qa-chat-none' }))).body.text, 'QA web_search result');
+  // A handed-off turn with no token in that chat (a front not naming turn-fence) stays in Node: its calls could not be told apart.
+  const plain = await runTurn(t, { frames: answer });
+  const kept = await runTurn(t, { requested: true, caps: ['providers', 'egress-gate-v1'], frames: answer });
+  assert.equal(prepared(kept), null);
+  assert.deepEqual(stable(kept.events), stable(plain.events));
+});
+
+test('egress row needs the turn-fence cap: without it the turn stays in Node (#443 Finding 1)', async (t) => {
+  for (const facts of [EGRESS_BASE, EGRESS_CLOUD]) {
+    const both = { ...facts, providers: true, egressGate: true, turnFenceCap: true };
+    assert.equal(native.egressRow(both), true);
+    for (const turnFenceCap of [undefined, false, 'yes', 1]) {
+      const t1 = { ...both, turnFenceCap };
+      assert.equal(native.egressRow(t1), false, String(turnFenceCap));
+      assert.equal(native.frontRow(t1), false);
+      assert.equal(native.refusal(t1), 'provider');
+    }
+  }
+  // Through handleChat: an external row and a cloud route, to a front naming both egress caps but not turn-fence.
+  for (const [project, deps] of [[{ routing: 'manual', provider: 'qa-external' }, { getProvider: qaEgressProvider }], [{ routing: 'auto' }, qaRoutingDeps('cloud')]]) {
+    const plain = await runTurn(t, { frames: answer, project, deps });
+    assert.ok(plain.requests.length > 0);
+    const kept = await runTurn(t, { requested: true, caps: ['providers', 'egress-gate-v1'], frames: answer, project, deps });
+    assert.equal(prepared(kept), null, 'stays in Node');
+    assert.deepEqual(stable(kept.events), stable(plain.events), 'exactly as without the request');
+    const handed = await runTurn(t, { requested: true, caps: EGRESS_CAPS, frames: answer, project, deps });
+    assert.match(tokenOf(handed) || '', /^[0-9a-f]{32}$/, 'handed off with its token');
+  }
+});
+
+test('egress turns table: one record per turn token, never removed by another turn, bounded by TTL and size (#443 Finding 1)', async (t) => {
   let clock = 1000;
-  const table = native.createEgressTurns({ now: () => clock, max: 2, ttlMs: 100 });
+  const table = native.createEgressTurns({ now: () => clock, max: 3, ttlMs: 100 });
   const entry = { provider: { id: 'qa-external', label: 'QA External', baseUrl: 'https://qa-external.invalid/v1', external: true, apiKey: 'qa-secret' },
     facts: { routeCloud: false, hybridUngranted: false, privateStripped: false, privateTools: ['read_project_file'], publicTools: [] } };
-  assert.equal(table.note('qa-user', 'qa-chat-1', entry), true);
-  const found = table.find('qa-user', 'qa-chat-1');
+  const tok = (c) => c.repeat(32);
+  assert.equal(table.note('qa-user', 'qa-chat-1', tok('a'), entry), true);
+  const found = table.find('qa-user', tok('a'));
   assert.equal(JSON.stringify(found).includes('qa-secret'), false, 'the key is never kept');
-  assert.deepEqual(found.provider, { id: 'qa-external', kind: null, external: true, baseUrl: 'https://qa-external.invalid/v1', label: 'QA External' });
-  assert.equal(table.find('qa-user', 'qa-chat-2'), null);
-  assert.equal(table.find('qa-other', 'qa-chat-1'), null);
-  assert.equal(table.note('qa-user', null, entry), true);
-  assert.ok(table.find('qa-user', null));
-  // Full of live entries: the next egress turn is not noted (it stays in Node); a non-egress note always succeeds.
-  assert.equal(table.note('qa-user', 'qa-chat-3', entry), false);
-  assert.equal(table.find('qa-user', 'qa-chat-3'), null);
-  assert.equal(table.note('qa-user', 'qa-chat-3', null), true);
-  assert.equal(table.note('', 'qa-chat-1', entry), false, 'no user: not noted');
-  assert.equal(table.note(undefined, 'qa-chat-1', null), true);
-  // A chat's newer turn replaces its entry, and a non-egress turn lets go of it.
-  assert.equal(table.note('qa-user', 'qa-chat-1', null), true);
-  assert.equal(table.find('qa-user', 'qa-chat-1'), null);
-  // Expired entries are swept to make room.
+  assert.deepEqual(found.egress.provider, { id: 'qa-external', kind: null, external: true, baseUrl: 'https://qa-external.invalid/v1', label: 'QA External' });
+  assert.equal(found.chat, 'qa-chat-1');
+  assert.equal(table.find('qa-other', tok('a')), null, 'another user');
+  assert.equal(table.find('qa-user', tok('b')), null);
+  assert.equal(table.live('qa-user', 'qa-chat-1'), true);
+  assert.equal(table.live('qa-user', 'qa-chat-2'), false);
+  assert.equal(table.live('qa-other', 'qa-chat-1'), false);
+  // An egress turn needs a user, a chat and a token; a token already noted is never replaced.
+  for (const [user, chat, token] of [['', 'qa-chat-1', tok('c')], ['qa-user', null, tok('c')], ['qa-user', 'qa-chat-1', null], ['qa-user', 'qa-chat-1', 'not-a-token']]) {
+    assert.equal(table.note(user, chat, token, entry), false, JSON.stringify([user, chat, token]));
+  }
+  assert.equal(table.note('qa-user', 'qa-chat-1', tok('a'), null), false, 'never overwrites another turn');
+  assert.equal(table.note('qa-user', 'qa-chat-1', tok('a'), entry), false);
+  assert.ok(table.find('qa-user', tok('a')).egress);
+  // A newer turn of the chat (local: no entry) is noted beside it; the older record stays.
+  assert.equal(table.note('qa-user', 'qa-chat-1', tok('b'), null), true);
+  assert.equal(table.find('qa-user', tok('b')).egress, null);
+  assert.ok(table.find('qa-user', tok('a')).egress, 'the older egress turn keeps its record');
+  // A non-egress turn of a chat with no live egress record needs no record; with one, it needs a token.
+  assert.equal(table.note('qa-user', 'qa-chat-2', null, null), true);
+  assert.equal(table.note('qa-user', 'qa-chat-2', tok('d'), null), true);
+  assert.equal(table.find('qa-user', tok('d')), null, 'not kept: nothing to tell apart');
+  assert.equal(table.note('qa-user', 'qa-chat-1', null, null), false, 'stays in Node');
+  // Full of live entries: the next turn is not noted (it stays in Node).
+  assert.equal(table.note('qa-user', 'qa-chat-3', tok('e'), entry), true);
+  assert.equal(table.size, 3);
+  assert.equal(table.note('qa-user', 'qa-chat-4', tok('f'), entry), false);
+  assert.equal(table.find('qa-user', tok('f')), null);
+  // Only the TTL lets them go; then room is made again.
   clock += 101;
-  assert.equal(table.find('qa-user', null), null);
-  assert.equal(table.note('qa-user', 'qa-chat-4', entry), true);
-  assert.equal(table.note('qa-user', 'qa-chat-5', entry), true);
+  assert.equal(table.find('qa-user', tok('a')), null);
+  assert.equal(table.live('qa-user', 'qa-chat-1'), false);
+  assert.equal(table.note('qa-user', 'qa-chat-4', tok('f'), entry), true);
+  assert.equal(table.size, 1);
   // Through handleChat: an egress turn chat.cjs cannot note stays in Node, exactly as without the request.
   const project = { routing: 'manual', provider: 'qa-external' };
   const deps = { getProvider: qaEgressProvider };
   const plain = await runTurn(t, { frames: answer, project, deps });
   const note = native.egressTurns.note;
-  native.egressTurns.note = (user, chatKey, e) => (e ? false : note(user, chatKey, e));
+  native.egressTurns.note = (user, chatKey, token, e) => (e ? false : note(user, chatKey, token, e));
   t.after(() => { native.egressTurns.note = note; });
   const kept = await runTurn(t, { requested: true, caps: EGRESS_CAPS, frames: answer, project, deps });
   native.egressTurns.note = note;
@@ -2209,7 +2310,7 @@ test('egress turns table: noted per user and chat, bounded, and a turn it cannot
 });
 
 test('manual pick of the routing-cloud row is not handed off (#922 F2)', async (t) => {
-  const both = { ...EGRESS_BASE, providers: true, egressGate: true };
+  const both = { ...EGRESS_BASE, providers: true, egressGate: true, turnFenceCap: true };
   assert.equal(native.egressRow(both), true);
   // The row the account routes to the cloud, picked by hand (no route target): stays here as a plain external row.
   for (const routingCloudRow of [true, undefined, 'no', 0]) {
@@ -2219,7 +2320,7 @@ test('manual pick of the routing-cloud row is not handed off (#922 F2)', async (
     assert.equal(native.refusal(t1), 'provider');
   }
   // A cloud route to that row is still the front's.
-  assert.equal(native.egressRow({ ...EGRESS_CLOUD, providers: true, egressGate: true, routingCloudRow: true }), true);
+  assert.equal(native.egressRow({ ...EGRESS_CLOUD, providers: true, egressGate: true, turnFenceCap: true, routingCloudRow: true }), true);
 
   // Through handleChat: a manual chat on the external row the account's routing setting names for the cloud.
   const routing = (providerId, settings) => ({ getProvider: qaEgressProvider,
