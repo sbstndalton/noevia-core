@@ -356,8 +356,30 @@ function signinRow(t) {
   return SIGNIN_EGRESS_AT_BRIDGE && signinRowFacts(t);
 }
 
-/** Whether the turn's row is the front's (a plain provider row or the sign-in row): the frame then carries its facts. */
-const frontRow = (t) => plainProviderRow(t) || signinRow(t);
+/** The capability a front names when its executor runs the egress gate and the cloud hold itself (noevia-rs chat-egress). */
+const EGRESS_CAP = 'egress-gate-v1';
+
+/**
+ * #844 PR-C: whether this turn is an external row's or a cloud route's for a front naming both `providers` and
+ * EGRESS_CAP. That front applies provider-egress.cjs's per-call rules, the private-tools refusal of an ungranted cloud
+ * route and the cloud hold to the turn (the frame's `egress`), and reads the row's key only itself. A cloud route
+ * counts only with its row (`routeCloud`); any other route target stays here (routeTargetKept). Never an Inference
+ * machine, never the sign-in row (signinRow, SIGNIN_EGRESS_AT_BRIDGE), never the default row.
+ */
+function egressRow(t) {
+  return !!t && t.providers === true && t.egressGate === true && t.providerId !== t.defaultProviderId
+    && !t.machine && !t.chatgpt && (t.routeTarget ? t.routeCloud === true : t.external === true);
+}
+
+/** The frame's `egress` (egressRow's turns only): the route facts and chat.cjs's private/public names, exactly typed. */
+function egressFacts(e) {
+  const names = (v) => (Array.isArray(v) ? v.filter((n) => typeof n === 'string') : []);
+  return { routeCloud: e.routeCloud === true, hybridUngranted: e.routeCloud === true && e.hybridUngranted === true,
+    privateStripped: e.privateStripped === true, privateTools: names(e.privateTools), publicTools: names(e.publicTools) };
+}
+
+/** Whether the turn's row is the front's (a plain provider row, the sign-in row or an egress row): the frame then carries its facts. */
+const frontRow = (t) => plainProviderRow(t) || signinRow(t) || egressRow(t);
 
 const REFUSALS = [
   // A chat id that is not text (a hand-made request): chat.cjs's permission checks throw on it, which the
@@ -477,6 +499,8 @@ function preparedTurn(t) {
       // [name, write, blocked]: the policy reads the resolution made (chat.cjs `blocked`), in order; the executor
       // makes the same reads when it widens.
       asked: t.widen.asked } } : {}),
+    // #844 PR-C: an egress row's facts (egressRow, egressFacts); absent on every other turn.
+    ...(t.egress && typeof t.egress === 'object' ? { egress: egressFacts(t.egress) } : {}),
     routeNote: t.routeNote || '', templateGate: t.templateGate === true,
     // The local model manager answers health and load (resolveRuntimeLimit), and grants the model's lease.
     // A plain provider row's turn (plainProviderRow, `providerRow`) never uses the local model manager, its lease or
@@ -1010,4 +1034,4 @@ function createToolBridge({ secret, json, readJson, asUser, getProject, executeT
   };
 }
 
-module.exports = { HANDOFF_HEADER, CAPS_HEADER, ROUTED_LOCAL_CAP, routeTargetKept, PREPARED_VERSION, EXECUTE_PATH, TARGET_PATH, ABORT_PATH, EDIT_TARGET_PATH, GRANT_PATH, REVOKE_PATH, FENCE_PATH, GRANT_HANDLE_TTL_MS, USAGE_PATH, PREFILL_PATH, NATIVE_PREFIX, SKILLS_PREFIX, CHAT_BODY_CAP, PREPARED_CAP, createHandoff, refusal, refusals, plainProviderRow, signinRowFacts, signinRow, frontRow, SIGNIN_CAP, SIGNIN_SWITCH, TURN_FENCE_CAP, SIGNIN_EGRESS_AT_BRIDGE, reservedText, frameTooLarge, injectedSources, preparedTurn, createAsUser, createToolBridge };
+module.exports = { HANDOFF_HEADER, CAPS_HEADER, ROUTED_LOCAL_CAP, routeTargetKept, PREPARED_VERSION, EXECUTE_PATH, TARGET_PATH, ABORT_PATH, EDIT_TARGET_PATH, GRANT_PATH, REVOKE_PATH, FENCE_PATH, GRANT_HANDLE_TTL_MS, USAGE_PATH, PREFILL_PATH, NATIVE_PREFIX, SKILLS_PREFIX, CHAT_BODY_CAP, PREPARED_CAP, createHandoff, refusal, refusals, plainProviderRow, signinRowFacts, signinRow, frontRow, egressRow, EGRESS_CAP, SIGNIN_CAP, SIGNIN_SWITCH, TURN_FENCE_CAP, SIGNIN_EGRESS_AT_BRIDGE, reservedText, frameTooLarge, injectedSources, preparedTurn, createAsUser, createToolBridge };
