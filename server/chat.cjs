@@ -1070,7 +1070,7 @@ function createChatHandler({
     // local/default included, ahead of those external-only rules; it is off by default.
     const egressToolRefusal = (userId, name, rawArgs) => (cloudUngranted() && isPrivateTool(name)
       // #1646: backstop for the offering rules below: a private-data tool never runs for an ungranted cloud route.
-      ? `ERROR: ${name} reads private data and is not available while this chat answers through a cloud model. It was not run. Do not retry it; tell the user they can switch this chat to a local model.`
+      ? require('./rust-chat-native.cjs').privateToolRefusal(name)
       : egress.evaluateToolCall({ provider, toolName: name, rawArgs,
         storage: userId && typeof authService?.getStorage === 'function' ? authService.getStorage(userId) : null }));
     let providerFetch = fetch;
@@ -1775,7 +1775,15 @@ function createChatHandler({
           providers: handoffCaps.has('providers'),
           // #844 PR-C: an external row or a cloud route's row is the front's when it also names the egress gate (egressRow).
           egressGate: handoffCaps.has(native.EGRESS_CAP), routeCloud: routeTarget?.route === 'cloud' && !!routeTarget.row,
+          // noevia-core#443: and only with the turn-fence token, by which the execute bridge finds the turn's rules.
+          turnFenceCap: handoffCaps.has(native.TURN_FENCE_CAP),
           hybridUngranted: cloudUngranted(), privateStripped: privateStripped === true,
+          // noevia-rs#922 F2: whether this row is the one the account routes to the cloud (a manual pick of it stays here,
+          // native.egressRow). Read whatever the flag says, as the front reads it; a read that throws counts as that row.
+          routingCloudRow: !!externalProvider && (() => {
+            if (!routingModes || typeof routingModes.settings !== 'function') return false;
+            try { const id = routingModes.settings(project)?.cloud?.providerId; return typeof id === 'string' && id !== '' && id === provider.id; } catch { return true; }
+          })(),
           // Council p10-1: and the sign-in row too for a front naming its token, with this server's switch on (signinRow).
           signin: handoffCaps.has(native.SIGNIN_CAP), signinSwitch: process.env[native.SIGNIN_SWITCH] === '1',
           // #1726: the retrieved images are settled above (notes, captions, parts on the last user message, the
@@ -1867,6 +1875,10 @@ function createChatHandler({
         try { text = JSON.stringify(frame); } catch { text = null; }
         if (native.reservedText(text)) { why = text === null ? 'refusal-input' : 'reserved-text'; frame = null; }
         else if (native.frameTooLarge(text)) { why = 'frame-size'; frame = null; }
+        // noevia-core#443: the execute bridge runs this turn's per-call rules itself (native.egressTurns, by its
+        // turn-fence token); a turn it could not note stays here. Another turn's record is never touched.
+        else if (!native.egressTurns.note(authn?.user?.id, chatId || spaceId || null, frame.chat?.turnFence ?? null,
+          frame.egress ? { provider, facts: frame.egress } : null)) { why = 'egress-turns'; frame = null; }
       }
       // The turn stays here after all: its journal is fed and finished here, as without the hand-off.
       if (!frame && diaryJournal) { journals.release(diaryJournal); diaryJournal = null; }

@@ -80,6 +80,11 @@
 //                                        that time or once the chat's grants are revoked at or after it (the
 //                                        revoke bridge). A write in a chat this process holds a turn token for
 //                                        needs that chat's `turnFence` (an older front sends none): `aborted`.
+//                                        noevia-core#443: a call whose `turnFence.token` names a handed-off egress
+//                                        turn (egressTurns) that chat.cjs's per-call rules refuse, or a call of a
+//                                        chat with a live egress turn whose token is missing or unknown, runs
+//                                        nothing: {text: the refusal, failed: false, notRun: true}, audited as
+//                                        chat.cjs does.
 //   POST /internal/chat/tools/grant    {user, chat, scope, binding, exchangeKey}
 //        -> 200 {granted: false} | {granted: true, handle}   whether a chat-wide grant ("Allow for this chat")
 //                                        covers this write (chatWideApproved, asked of the front), as chat.cjs
@@ -344,10 +349,11 @@ function signinRowFacts(t) {
 }
 
 /**
- * Whether the execute bridge (createToolBridge) applies provider-egress.cjs's per-call rules to a handed-off external
- * row, as chat.cjs's egressToolRefusal does for a turn run here (Diary folder reads stay with this process). It does
- * not yet, so the sign-in row is never handed off, whatever the front names or SIGNIN_SWITCH says: core's own lock,
- * not the front's. Set it only in the change that makes the bridge run those rules.
+ * Whether the execute bridge (createToolBridge) applies provider-egress.cjs's per-call rules to a handed-off sign-in
+ * row, as chat.cjs's egressToolRefusal does for a turn run here (Diary folder reads stay with this process). The bridge
+ * runs those rules only for egressRow's turns (noevia-core#443: egressTurns, egressCallRefusal); a sign-in row's turn is
+ * never one of them, so the sign-in row is never handed off, whatever the front names or SIGNIN_SWITCH says: core's own
+ * lock, not the front's. Set it only in the change that registers the sign-in row's turns there too.
  */
 const SIGNIN_EGRESS_AT_BRIDGE = false;
 
@@ -365,10 +371,16 @@ const EGRESS_CAP = 'egress-gate-v1';
  * route and the cloud hold to the turn (the frame's `egress`), and reads the row's key only itself. A cloud route
  * counts only with its row (`routeCloud`); any other route target stays here (routeTargetKept). Never an Inference
  * machine, never the sign-in row (signinRow, SIGNIN_EGRESS_AT_BRIDGE), never the default row.
+ * noevia-rs#922 F2: with no route target, never the row the account routes to the cloud either (`routingCloudRow`, which
+ * must be exactly false: chat.cjs reads the account's routing setting, and a read that throws counts as that row). A
+ * manual pick of that row stays here as the plain external row it is, as before #844; the front's R2 refuses such a
+ * frame anyway, so handing it off would only fail the turn.
+ * noevia-core#443: only for a front naming TURN_FENCE_CAP (`turnFenceCap`): the execute bridge finds the turn's rules by
+ * its turn-fence token, so without one the turn stays here.
  */
 function egressRow(t) {
-  return !!t && t.providers === true && t.egressGate === true && t.providerId !== t.defaultProviderId
-    && !t.machine && !t.chatgpt && (t.routeTarget ? t.routeCloud === true : t.external === true);
+  return !!t && t.providers === true && t.egressGate === true && t.turnFenceCap === true && t.providerId !== t.defaultProviderId
+    && !t.machine && !t.chatgpt && (t.routeTarget ? t.routeCloud === true : t.external === true && t.routingCloudRow === false);
 }
 
 /** The frame's `egress` (egressRow's turns only): the route facts and chat.cjs's private/public names, exactly typed. */
@@ -377,6 +389,96 @@ function egressFacts(e) {
   return { routeCloud: e.routeCloud === true, hybridUngranted: e.routeCloud === true && e.hybridUngranted === true,
     privateStripped: e.privateStripped === true, privateTools: names(e.privateTools), publicTools: names(e.publicTools) };
 }
+
+/** chat.cjs's refusal of a private-data tool on a cloud route with no grant (#1646), here and at the execute bridge. */
+const privateToolRefusal = (name) => `ERROR: ${name} reads private data and is not available while this chat answers through a cloud model. It was not run. Do not retry it; tell the user they can switch this chat to a local model.`;
+
+// noevia-core#443 (#844 F1): the execute bridge does not take the front's word that an egress turn's per-call rules ran.
+// At the cut chat.cjs notes each handed-off turn here under its own turn-fence token (turn-fence.cjs, minted by core;
+// the front carries it on every execute call as `turnFence.token`): an egressRow turn with its row (the fields
+// provider-egress.cjs reads, never the key) and the frame's `egress` facts, any other turn only as a turn of its chat.
+// A record is one turn's: a newer turn of the same chat never removes or replaces it (rs may still run the older
+// turn's reads after the newer one starts). It goes only with its TTL, so the table stays bounded (and by `max`).
+// The execute bridge then runs chat.cjs's two rules for a call naming an egress turn's token (egressCallRefusal), and
+// refuses any call of a chat with a live egress record whose token is missing or unknown here. An egress turn that
+// cannot be noted (no user, chat or token, or the table full of live entries), and a turn without a token in a chat
+// with a live egress record, stay in Node, so a handed-off call of an egress turn's chat is never left unchecked here.
+const EGRESS_TURNS_MAX = 4096;
+// Far longer than any turn (a held card lapses after turn-fence.cjs HELD_TTL_MS); only bounds what is kept here.
+const EGRESS_TURN_TTL_MS = 24 * 60 * 60 * 1000;
+
+function createEgressTurns({ now = () => Date.now(), max = EGRESS_TURNS_MAX, ttlMs = EGRESS_TURN_TTL_MS } = {}) {
+  // token -> {user, chat, egress: {provider, facts} | null, expires}
+  const turns = new Map();
+  const named = (v) => typeof v === 'string' && v.length > 0;
+  const chatOf = (chatKey) => (named(chatKey) ? require('./chat-lists.cjs').safeChatId(chatKey) : '');
+  const sweep = () => { const t = now(); for (const [k, e] of turns) if (!(e.expires > t)) turns.delete(k); };
+  /** Whether the user's chat has a live egress turn noted. */
+  const live = (user, chatKey) => {
+    const chat = chatOf(chatKey);
+    if (!named(user) || !chat) return false;
+    const t = now();
+    for (const e of turns.values()) if (e.egress && e.user === user && e.chat === chat && e.expires > t) return true;
+    return false;
+  };
+  return {
+    /**
+     * Notes a handed-off turn under its token: `entry` {provider, facts} for an egress turn, null for any other. True
+     * when the turn may be handed off: an egress turn noted; any other turn noted, or not needed (its chat has no live
+     * egress record). Never removes or replaces another turn's record (a token already noted is refused).
+     */
+    note(user, chatKey, token, entry) {
+      const chat = chatOf(chatKey);
+      const hasToken = typeof token === 'string' && turnFence.TOKEN.test(token);
+      if (!entry) {
+        if (!named(user) || !chat || !live(user, chat)) return true;
+        if (!hasToken) return false;
+      } else if (!named(user) || !chat || !hasToken) return false;
+      sweep();
+      if (turns.has(token) || turns.size >= max) return false;
+      let egress = null;
+      if (entry) {
+        const p = entry.provider && typeof entry.provider === 'object' ? entry.provider : {};
+        egress = {
+          provider: { id: typeof p.id === 'string' ? p.id : '', kind: typeof p.kind === 'string' ? p.kind : null, external: p.external === true,
+            baseUrl: typeof p.baseUrl === 'string' ? p.baseUrl : '', label: p.label ? String(p.label) : '' },
+          facts: egressFacts(entry.facts && typeof entry.facts === 'object' ? entry.facts : {}),
+        };
+      }
+      turns.set(token, { user, chat, egress, expires: now() + ttlMs });
+      return true;
+    },
+    /** The user's turn noted under `token` ({chat, egress: {provider, facts} | null}), or null. */
+    find(user, token) {
+      if (!named(user) || typeof token !== 'string') return null;
+      const e = turns.get(token);
+      return e && e.user === user && e.expires > now() ? e : null;
+    },
+    live,
+    get size() { sweep(); return turns.size; },
+  };
+}
+/** The one table chat.cjs notes into and the execute bridge reads (one per process, as both run here). */
+const egressTurns = createEgressTurns();
+
+/**
+ * chat.cjs's egressToolRefusal for a noted egress turn's call, in its order: a private-data tool on an ungranted cloud
+ * route (the frame's privateTools, which are chat.cjs's isPrivateTool over every toolbox at the cut), then
+ * provider-egress.cjs evaluateToolCall with the turn's row and the account's storage connection (the Diary tools, and
+ * storage paths against the Diary folder, #452 Rule 4; no connection closes storage). The refusal text, or null.
+ */
+function egressCallRefusal(entry, name, rawArgs, storage) {
+  const f = entry.facts;
+  if (f.routeCloud && f.hybridUngranted && (require('./tools-mode.cjs').PRIVATE_CORE_TOOLS.has(name) || f.privateTools.includes(name))) return privateToolRefusal(name);
+  try {
+    return require('./provider-egress.cjs').evaluateToolCall({ provider: entry.provider, toolName: name, rawArgs, storage });
+  } catch {
+    return `ERROR: ${name} was not run: it could not be checked against the external-provider rules, so nothing was sent. Do not retry; tell the user to use a local model for this.`;
+  }
+}
+
+/** The refusal of a call of a chat with a live egress turn that names no turn noted here (noevia-core#443). */
+const egressTurnUnknown = (name) => `ERROR: ${name} was not run: this chat has a turn answered through an external provider, and this call names no turn its rules could be checked for. Do not retry; tell the user to use a local model for this.`;
 
 /** Whether the turn's row is the front's (a plain provider row, the sign-in row or an egress row): the frame then carries its facts. */
 const frontRow = (t) => plainProviderRow(t) || signinRow(t) || egressRow(t);
@@ -572,6 +674,9 @@ function createToolBridge({ secret, json, readJson, asUser, getProject, executeT
   skillLedger = null, chatWideApproved = null, redeemChatGrant = null, revokeChatGrant = null, stepSupervision = null,
   // chat.cjs's write test, for the turn fence below; without one every tool is a write (fail closed).
   isWriteTool = () => true,
+  // noevia-core#443: the handed-off egress turns chat.cjs noted, the account's storage connection the Diary-folder rule
+  // reads (authService.getStorage; none closes storage to an external row), and the audit a refusal writes.
+  egressTurns: egressRegistry = egressTurns, egressStorage = () => null, audit = () => {},
   now = () => Date.now(),
   log = (line) => console.warn(line) }) {
   // Execute calls in progress by `${user}\u0000${exchangeKey}`: the abort bridge aborts their signals.
@@ -970,6 +1075,22 @@ function createToolBridge({ secret, json, readJson, asUser, getProject, executeT
       let ran;
       try {
         ran = await asUser(user, async () => {
+          // noevia-core#443 (#844 F1): a call naming an egress turn's token gets chat.cjs's per-call rules here too,
+          // whatever the front decided; a call of a chat with a live egress turn whose token is missing or unknown here
+          // is refused outright. Refused, it runs nothing and is not counted (chat.cjs's audit).
+          const noted = held ? egressRegistry.find(user, held.token) : null;
+          let refused = null;
+          if (noted?.egress) {
+            let storage = null;
+            try { storage = egressStorage(user) || null; } catch { storage = null; }
+            refused = egressCallRefusal(noted.egress, name, args, storage);
+          } else if (!noted && (egressRegistry.live(user, keyChat) || (held && egressRegistry.live(user, held.chat)))) {
+            refused = egressTurnUnknown(name);
+          }
+          if (refused) {
+            try { audit('tool.denied', user, user, { tool: name, reason: 'external-provider-diary' }); } catch { /* the refusal stands */ }
+            return { text: refused, failed: false, notRun: true };
+          }
           const project = projectId ? getProject(projectId) : null;
           if (projectId && !project) return null;
           let fence = null;
@@ -1034,4 +1155,4 @@ function createToolBridge({ secret, json, readJson, asUser, getProject, executeT
   };
 }
 
-module.exports = { HANDOFF_HEADER, CAPS_HEADER, ROUTED_LOCAL_CAP, routeTargetKept, PREPARED_VERSION, EXECUTE_PATH, TARGET_PATH, ABORT_PATH, EDIT_TARGET_PATH, GRANT_PATH, REVOKE_PATH, FENCE_PATH, GRANT_HANDLE_TTL_MS, USAGE_PATH, PREFILL_PATH, NATIVE_PREFIX, SKILLS_PREFIX, CHAT_BODY_CAP, PREPARED_CAP, createHandoff, refusal, refusals, plainProviderRow, signinRowFacts, signinRow, frontRow, egressRow, EGRESS_CAP, SIGNIN_CAP, SIGNIN_SWITCH, TURN_FENCE_CAP, SIGNIN_EGRESS_AT_BRIDGE, reservedText, frameTooLarge, injectedSources, preparedTurn, createAsUser, createToolBridge };
+module.exports = { HANDOFF_HEADER, CAPS_HEADER, ROUTED_LOCAL_CAP, routeTargetKept, PREPARED_VERSION, EXECUTE_PATH, TARGET_PATH, ABORT_PATH, EDIT_TARGET_PATH, GRANT_PATH, REVOKE_PATH, FENCE_PATH, GRANT_HANDLE_TTL_MS, USAGE_PATH, PREFILL_PATH, NATIVE_PREFIX, SKILLS_PREFIX, CHAT_BODY_CAP, PREPARED_CAP, createHandoff, refusal, refusals, plainProviderRow, signinRowFacts, signinRow, frontRow, egressRow, EGRESS_CAP, createEgressTurns, egressTurns, egressCallRefusal, privateToolRefusal, egressTurnUnknown, EGRESS_TURNS_MAX, SIGNIN_CAP, SIGNIN_SWITCH, TURN_FENCE_CAP, SIGNIN_EGRESS_AT_BRIDGE, reservedText, frameTooLarge, injectedSources, preparedTurn, createAsUser, createToolBridge };

@@ -957,6 +957,8 @@ const chatNativeTools = require('./rust-chat-native.cjs').createToolBridge({ sec
   chatWideApproved, redeemChatGrant, revokeChatGrant,
   // chat.cjs's write test: the coworker page save is always a write there (#2446); the turn fence uses it.
   isWriteTool: (name) => require('./specialist-page-save.cjs').neverStanding(name) || isWriteTool(name),
+  // noevia-core#443: what the bridge's egress rules read (chat.cjs egressToolRefusal) and the audit a refusal writes.
+  egressStorage: (userId) => authService.getStorage(userId), audit: (...args) => authService.audit(...args),
   chatTitles: { save: (projectId, chatId, title, firstMessage) => projectStore.setChatTitle(projectId, chatId, title, firstMessage),
     autoNamed: (projectId, chatId, firstMessage) => projectStore.chatAutoNamed(projectId, chatId, firstMessage) },
   chatBodyCap: STORED_HISTORY_BYTES });
